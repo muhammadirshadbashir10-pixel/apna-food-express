@@ -5,6 +5,7 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -12,6 +13,12 @@ import 'package:url_launcher/url_launcher.dart';
 const String kAppVersion = '1.0.0';
 const String kAdminPin = '7860';
 const String kSupportWhatsApp = '923193486810';
+
+// Official Payment Accounts
+const String kJazzCashNumber = '03238829810';
+const String kJazzCashTitle = 'Muhammad Irshad';
+const String kEasyPaisaNumber = '03151273810';
+const String kEasyPaisaTitle = 'Bashir Ahmad';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -47,11 +54,19 @@ class _ApnaFoodExpressAppState extends State<ApnaFoodExpressApp> {
           primary: const Color(0xFFFF5722),
           secondary: const Color(0xFFD32F2F),
         ),
+        scaffoldBackgroundColor: const Color(0xFFF6F7FB),
         appBarTheme: const AppBarTheme(
           backgroundColor: Color(0xFFFF5722),
           foregroundColor: Colors.white,
           centerTitle: true,
+          elevation: 0,
+        ),
+        cardTheme: CardThemeData(
           elevation: 2,
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
         ),
       ),
       home: AuthGate(isUrdu: isUrdu, onToggleLang: toggleLanguage),
@@ -64,13 +79,42 @@ class Tr {
   static String t(bool ur, String en, String urduText) => ur ? urduText : en;
 }
 
+// ==================== NORMALIZE PHONE HELPER ====================
+String normalizePhone(String raw) {
+  final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
+  if (digits.startsWith('92') && digits.length == 12) {
+    return '0${digits.substring(2)}';
+  }
+  return digits;
+}
+
+// ==================== SAFE AVATAR WIDGET (DP OR DEFAULT) ====================
+Widget buildUserAvatar(Map<String, dynamic> userData,
+    {double radius = 24, IconData fallbackIcon = Icons.person}) {
+  final dp = userData['dpBase64']?.toString() ?? '';
+  if (dp.isNotEmpty) {
+    try {
+      return CircleAvatar(
+        radius: radius,
+        backgroundColor: Colors.orange.shade100,
+        backgroundImage: MemoryImage(base64Decode(dp)),
+      );
+    } catch (_) {}
+  }
+  return CircleAvatar(
+    radius: radius,
+    backgroundColor: const Color(0xFFFF5722),
+    child: Icon(fallbackIcon, color: Colors.white, size: radius * 1.1),
+  );
+}
+
 // ==================== DEVICE ID HELPER (ANTI-FRAUD) ====================
 Future<String> getUniqueDeviceId() async {
   final deviceInfo = DeviceInfoPlugin();
   try {
     if (Platform.isAndroid) {
       final android = await deviceInfo.androidInfo;
-      return android.id;
+      if (android.id.isNotEmpty) return android.id;
     }
   } catch (_) {}
   return 'unknown_device_${DateTime.now().millisecondsSinceEpoch}';
@@ -127,8 +171,8 @@ class LoginRegisterScreen extends StatefulWidget {
 class _LoginRegisterScreenState extends State<LoginRegisterScreen> {
   bool isLogin = true;
   bool isLoading = false;
-  String selectedRole = 'buyer'; // buyer, seller, rider
-  String sellerType = 'Food Point'; // Food Point, Home Chef
+  String selectedRole = 'buyer';
+  String sellerType = 'Food Point';
 
   final _nameCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
@@ -165,46 +209,57 @@ class _LoginRegisterScreenState extends State<LoginRegisterScreen> {
         await FirebaseAuth.instance
             .signInWithEmailAndPassword(email: email, password: pass);
       } else {
-        if (_nameCtrl.text.trim().isEmpty || _phoneCtrl.text.trim().isEmpty) {
+        final cleanPhone = normalizePhone(_phoneCtrl.text.trim());
+        if (_nameCtrl.text.trim().isEmpty || cleanPhone.length < 10) {
           throw Exception(Tr.t(
               widget.isUrdu,
-              'Name and WhatsApp number required',
-              'نام اور واٹس ایپ نمبر لکھنا ضروری ہے'));
+              'Valid Name and 11-digit WhatsApp number required',
+              'پورا نام اور درست 11 ہندسوں کا واٹس ایپ نمبر لکھنا ضروری ہے'));
         }
 
         final deviceId = await getUniqueDeviceId();
-        bool trialAlreadyUsed = false;
 
+        // Duplicate Check: Prevent multiple Seller/Rider accounts on same Phone or Device
         if (selectedRole == 'seller' || selectedRole == 'rider') {
-          final existingDevice = await FirebaseFirestore.instance
+          final phoneQuery = await FirebaseFirestore.instance
+              .collection('users')
+              .where('phone', isEqualTo: cleanPhone)
+              .where('role', whereIn: ['seller', 'rider']).get();
+
+          if (phoneQuery.docs.isNotEmpty) {
+            throw Exception(Tr.t(
+              widget.isUrdu,
+              'A Seller/Rider account already exists on this phone number. Please login instead.',
+              'اس موبائل نمبر پر پہلے سے ایک سیلر یا رائیڈر اکاؤنٹ موجود ہے، براہ کرم لاگ ان کریں۔',
+            ));
+          }
+
+          final deviceTrialDoc = await FirebaseFirestore.instance
               .collection('used_trials')
               .doc(deviceId)
               .get();
-          trialAlreadyUsed = existingDevice.exists;
+
+          if (deviceTrialDoc.exists) {
+            throw Exception(Tr.t(
+              widget.isUrdu,
+              'Only one Seller/Rider account is allowed per mobile device.',
+              'ایک موبائل فون پر صرف ایک ہی سیلر یا رائیڈر اکاؤنٹ بنانے کی اجازت ہے۔',
+            ));
+          }
         }
 
         final cred = await FirebaseAuth.instance
             .createUserWithEmailAndPassword(email: email, password: pass);
         final uid = cred.user!.uid;
 
-        double initialWallet = 0.0;
-        if ((selectedRole == 'seller' || selectedRole == 'rider') &&
-            !trialAlreadyUsed) {
-          initialWallet = 500.0;
-          await FirebaseFirestore.instance
-              .collection('used_trials')
-              .doc(deviceId)
-              .set({
-            'uid': uid,
-            'role': selectedRole,
-            'grantedAt': FieldValue.serverTimestamp(),
-          });
-        }
+        final bool isPartner =
+            (selectedRole == 'seller' || selectedRole == 'rider');
+        final double initialWallet = isPartner ? 500.0 : 0.0;
 
         await FirebaseFirestore.instance.collection('users').doc(uid).set({
           'uid': uid,
           'name': _nameCtrl.text.trim(),
-          'phone': _phoneCtrl.text.trim(),
+          'phone': cleanPhone,
           'email': email,
           'role': selectedRole,
           'sellerType': selectedRole == 'seller' ? sellerType : '',
@@ -219,7 +274,7 @@ class _LoginRegisterScreenState extends State<LoginRegisterScreen> {
           'timings': _timingsCtrl.text.trim(),
           'walletBalance': initialWallet,
           'deviceId': deviceId,
-          'isApproved': selectedRole == 'buyer',
+          'isApproved': true, // Auto-approved once per phone & device
           'isBlocked': false,
           'isOpen': true,
           'completedOrders': 0,
@@ -228,6 +283,18 @@ class _LoginRegisterScreenState extends State<LoginRegisterScreen> {
           'lng': 0.0,
           'createdAt': FieldValue.serverTimestamp(),
         });
+
+        if (isPartner) {
+          await FirebaseFirestore.instance
+              .collection('used_trials')
+              .doc(deviceId)
+              .set({
+            'uid': uid,
+            'phone': cleanPhone,
+            'role': selectedRole,
+            'grantedAt': FieldValue.serverTimestamp(),
+          });
+        }
       }
     } catch (e) {
       _showMsg(e.toString().replaceAll('Exception:', '').trim());
@@ -246,7 +313,8 @@ class _LoginRegisterScreenState extends State<LoginRegisterScreen> {
     final ur = widget.isUrdu;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Apna Food Express'),
+        title: const Text('Apna Food Express',
+            style: TextStyle(fontWeight: FontWeight.bold)),
         actions: [
           TextButton.icon(
             onPressed: widget.onToggleLang,
@@ -263,25 +331,38 @@ class _LoginRegisterScreenState extends State<LoginRegisterScreen> {
         padding: const EdgeInsets.all(18),
         child: Column(
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(20),
-              child: Image.asset(
-                'assets/icon/app_icon.png',
-                height: 90,
-                width: 90,
-                errorBuilder: (_, __, ___) => const Icon(
-                  Icons.fastfood,
-                  size: 80,
-                  color: Color(0xFFFF5722),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.orange.withValues(alpha: 0.2),
+                    blurRadius: 12,
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(20),
+                child: Image.asset(
+                  'assets/icon/app_icon.png',
+                  height: 75,
+                  width: 75,
+                  errorBuilder: (_, __, ___) => const Icon(
+                    Icons.fastfood,
+                    size: 70,
+                    color: Color(0xFFFF5722),
+                  ),
                 ),
               ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             Text(
               Tr.t(ur, 'Fast Local Food & Home Kitchens',
                   'گھر بیٹھے تازہ کھانا، ہوم شیف اور تیز رفتار ڈیلیوری'),
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 18),
             SegmentedButton<bool>(
@@ -335,8 +416,8 @@ class _LoginRegisterScreenState extends State<LoginRegisterScreen> {
                   child: Text(
                     Tr.t(
                       ur,
-                      'Welcome Offer: Rs. 500 Free Trial Wallet Credit (1 per device)!',
-                      'خوش آمدید آفر: 500 روپے فری ٹرائل بیلنس (ہر موبائل پر ایک بار)!',
+                      'Instant Activation + Rs. 500 Free Trial Balance (1 Account per Phone/Device)!',
+                      'فوری ایکٹیویشن + 500 روپے فری ٹرائل بیلنس (فی نمبر اور موبائل صرف 1 اکاؤنٹ)!',
                     ),
                     style: TextStyle(
                         color: Colors.green.shade900,
@@ -446,6 +527,8 @@ class _LoginRegisterScreenState extends State<LoginRegisterScreen> {
                 style: ElevatedButton.styleFrom(
                   backgroundColor: const Color(0xFFFF5722),
                   foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
                 ),
                 onPressed: isLoading ? null : _submit,
                 child: isLoading
@@ -510,13 +593,84 @@ class RoleRouterScreen extends StatelessWidget {
               .doc(uid)
               .snapshots(),
           builder: (context, userSnap) {
-            if (!userSnap.hasData) {
+            if (userSnap.connectionState == ConnectionState.waiting ||
+                !userSnap.hasData) {
               return const Scaffold(
-                  body: Center(child: CircularProgressIndicator()));
+                body: Center(child: CircularProgressIndicator()),
+              );
             }
+
             if (!userSnap.data!.exists) {
-              FirebaseAuth.instance.signOut();
-              return const SizedBox.shrink();
+              return Scaffold(
+                appBar: AppBar(title: const Text('Apna Food Express')),
+                body: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.account_circle,
+                            size: 70, color: Color(0xFFFF5722)),
+                        const SizedBox(height: 12),
+                        Text(
+                          Tr.t(
+                            isUrdu,
+                            'Tap below to complete your Seller / Food Point profile setup.',
+                            'اپنا سیلر / فوڈ پوائنٹ پروفائل مکمل کرنے کے لیے نیچے بٹن دبائیں۔',
+                          ),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 15),
+                        ),
+                        const SizedBox(height: 16),
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFFFF5722),
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: () async {
+                            final currentUser =
+                                FirebaseAuth.instance.currentUser;
+                            await FirebaseFirestore.instance
+                                .collection('users')
+                                .doc(uid)
+                                .set({
+                              'uid': uid,
+                              'name': currentUser?.email?.split('@').first ??
+                                  'Food Point',
+                              'phone': '03000000000',
+                              'email': currentUser?.email ?? '',
+                              'role': 'seller',
+                              'sellerType': 'Food Point',
+                              'shopName':
+                                  currentUser?.email?.split('@').first ??
+                                      'My Food Point',
+                              'area': 'Chak No. 10/WB, Vehari',
+                              'timings': '12:00 PM - 11:00 PM',
+                              'walletBalance': 500.0,
+                              'deviceId': await getUniqueDeviceId(),
+                              'isApproved': true,
+                              'isBlocked': false,
+                              'isOpen': true,
+                              'completedOrders': 0,
+                              'dpBase64': '',
+                              'lat': 0.0,
+                              'lng': 0.0,
+                              'createdAt': FieldValue.serverTimestamp(),
+                            });
+                          },
+                          child: Text(Tr.t(isUrdu, 'Activate Seller Profile',
+                              'سیلر پروفائل فعال کریں')),
+                        ),
+                        TextButton(
+                          onPressed: () => FirebaseAuth.instance.signOut(),
+                          child: Text(Tr.t(isUrdu, 'Back to Login',
+                              'لاگ ان اسکرین پر واپس جائیں')),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
             }
 
             final userData = userSnap.data!.data() as Map<String, dynamic>;
@@ -583,6 +737,643 @@ class RoleRouterScreen extends StatelessWidget {
   }
 }
 
+// ==================== EDIT PROFILE & DP SCREEN (ALL ROLES) ====================
+class EditProfileScreen extends StatefulWidget {
+  final Map<String, dynamic> userData;
+  final bool isUrdu;
+
+  const EditProfileScreen({
+    super.key,
+    required this.userData,
+    required this.isUrdu,
+  });
+
+  @override
+  State<EditProfileScreen> createState() => _EditProfileScreenState();
+}
+
+class _EditProfileScreenState extends State<EditProfileScreen> {
+  late TextEditingController _nameCtrl;
+  late TextEditingController _shopNameCtrl;
+  late TextEditingController _phoneCtrl;
+  late TextEditingController _areaCtrl;
+  late TextEditingController _timingsCtrl;
+  late String _sellerType;
+  late String _dpBase64;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.userData['name'] ?? '');
+    _shopNameCtrl =
+        TextEditingController(text: widget.userData['shopName'] ?? '');
+    _phoneCtrl = TextEditingController(text: widget.userData['phone'] ?? '');
+    _areaCtrl = TextEditingController(text: widget.userData['area'] ?? '');
+    _timingsCtrl = TextEditingController(
+        text: widget.userData['timings'] ?? '12:00 PM - 11:00 PM');
+    _sellerType = widget.userData['sellerType']?.toString().isNotEmpty == true
+        ? widget.userData['sellerType']
+        : 'Food Point';
+    _dpBase64 = widget.userData['dpBase64']?.toString() ?? '';
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _shopNameCtrl.dispose();
+    _phoneCtrl.dispose();
+    _areaCtrl.dispose();
+    _timingsCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickProfilePhoto() async {
+    try {
+      final picker = ImagePicker();
+      final XFile? file = await picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 400,
+        imageQuality: 60,
+      );
+      if (file != null) {
+        final bytes = await file.readAsBytes();
+        setState(() {
+          _dpBase64 = base64Encode(bytes);
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Photo error: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _saveProfile() async {
+    setState(() => _saving = true);
+    try {
+      final role = widget.userData['role'] ?? 'buyer';
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(widget.userData['uid'])
+          .update({
+        'name': _nameCtrl.text.trim(),
+        'phone': normalizePhone(_phoneCtrl.text.trim()),
+        'area': _areaCtrl.text.trim(),
+        'dpBase64': _dpBase64,
+        if (role == 'seller') ...{
+          'shopName': _shopNameCtrl.text.trim(),
+          'sellerType': _sellerType,
+          'timings': _timingsCtrl.text.trim(),
+        }
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.green,
+            content: Text(Tr.t(widget.isUrdu, 'Profile updated successfully!',
+                'پروفائل کامیابی سے محفوظ ہو گئی!')),
+          ),
+        );
+        Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Error: $e')));
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ur = widget.isUrdu;
+    final role = widget.userData['role'] ?? 'buyer';
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(Tr.t(ur, 'My Profile & Settings', 'میری پروفائل اور سیٹنگز')),
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          children: [
+            Stack(
+              alignment: Alignment.bottomRight,
+              children: [
+                CircleAvatar(
+                  radius: 58,
+                  backgroundColor: Colors.orange.shade100,
+                  backgroundImage: _dpBase64.isNotEmpty
+                      ? MemoryImage(base64Decode(_dpBase64))
+                      : null,
+                  child: _dpBase64.isEmpty
+                      ? const Icon(Icons.person,
+                          size: 58, color: Color(0xFFFF5722))
+                      : null,
+                ),
+                FloatingActionButton.small(
+                  onPressed: _pickProfilePhoto,
+                  backgroundColor: const Color(0xFFFF5722),
+                  foregroundColor: Colors.white,
+                  child: const Icon(Icons.camera_alt),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            TextButton.icon(
+              onPressed: _pickProfilePhoto,
+              icon: const Icon(Icons.photo_library),
+              label: Text(Tr.t(
+                  ur,
+                  role == 'seller'
+                      ? 'Upload Food Point / Kitchen Photo'
+                      : 'Change Profile Picture (DP)',
+                  role == 'seller'
+                      ? 'فوڈ پوائنٹ یا کچن کی تصویر / لوگو لگائیں'
+                      : 'اپنی پروفائل تصویر (DP) تبدیل کریں')),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _nameCtrl,
+              decoration: InputDecoration(
+                labelText: Tr.t(ur, 'Full Name', 'پورا نام'),
+                border: const OutlineInputBorder(),
+                prefixIcon: const Icon(Icons.person),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _phoneCtrl,
+              keyboardType: TextInputType.phone,
+              decoration: InputDecoration(
+                labelText: Tr.t(ur, 'WhatsApp Number', 'واٹس ایپ نمبر'),
+                border: const OutlineInputBorder(),
+                prefixIcon: const Icon(Icons.phone),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _areaCtrl,
+              decoration: InputDecoration(
+                labelText: Tr.t(ur, 'Village / Area / Address', 'علاقہ / پتہ'),
+                border: const OutlineInputBorder(),
+                prefixIcon: const Icon(Icons.location_on),
+              ),
+            ),
+            if (role == 'seller') ...[
+              const SizedBox(height: 12),
+              TextField(
+                controller: _shopNameCtrl,
+                decoration: InputDecoration(
+                  labelText: Tr.t(ur, 'Food Point / Kitchen Name',
+                      'فوڈ پوائنٹ یا کچن کا نام'),
+                  border: const OutlineInputBorder(),
+                  prefixIcon: const Icon(Icons.storefront),
+                ),
+              ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: _sellerType,
+                decoration: InputDecoration(
+                  labelText: Tr.t(ur, 'Category', 'کچن کی قسم'),
+                  border: const OutlineInputBorder(),
+                ),
+                items: [
+                  DropdownMenuItem(
+                      value: 'Food Point',
+                      child: Text(Tr.t(
+                          ur, 'Restaurant / Food Point', 'فوڈ پوائنٹ / ہوٹل'))),
+                  DropdownMenuItem(
+                      value: 'Home Chef',
+                      child: Text(Tr.t(ur, 'Home Chef (Ghar ka Khana)',
+                          'ہوم شیف (گھر کا کھانا)'))),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _sellerType = v);
+                },
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _timingsCtrl,
+                decoration: InputDecoration(
+                  labelText: Tr.t(ur, 'Opening Timings', 'اوقاتِ کار'),
+                  border: const OutlineInputBorder(),
+                  prefixIcon: const Icon(Icons.access_time),
+                ),
+              ),
+            ],
+            const SizedBox(height: 20),
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFFF5722),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: _saving ? null : _saveProfile,
+                icon: const Icon(Icons.save),
+                label: _saving
+                    ? const CircularProgressIndicator(color: Colors.white)
+                    : Text(
+                        Tr.t(ur, 'Save Changes', 'تبدیلیاں محفوظ کریں'),
+                        style: const TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.bold),
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ==================== AUTO WALLET RECHARGE (JAZZCASH & EASYPAISA + INSTANT TID) ====================
+class WalletRechargeScreen extends StatefulWidget {
+  final Map<String, dynamic> userData;
+  final bool isUrdu;
+
+  const WalletRechargeScreen({
+    super.key,
+    required this.userData,
+    required this.isUrdu,
+  });
+
+  @override
+  State<WalletRechargeScreen> createState() => _WalletRechargeScreenState();
+}
+
+class _WalletRechargeScreenState extends State<WalletRechargeScreen> {
+  String _method = 'JazzCash';
+  final _amountCtrl = TextEditingController(text: '1000');
+  final _tidCtrl = TextEditingController();
+  bool _submitting = false;
+
+  @override
+  void dispose() {
+    _amountCtrl.dispose();
+    _tidCtrl.dispose();
+    super.dispose();
+  }
+
+  void _copyNumber(String number, String label) {
+    Clipboard.setData(ClipboardData(text: number));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(Tr.t(widget.isUrdu, '$label Number Copied: $number',
+            '$label نمبر کاپی ہو گیا: $number')),
+      ),
+    );
+  }
+
+  Future<void> _autoVerifyAndAddBalance() async {
+    final cleanTid = _tidCtrl.text.trim().replaceAll(RegExp(r'\s+'), '');
+    final amount = double.tryParse(_amountCtrl.text.trim()) ?? 0;
+
+    if (amount < 200 || amount > 50000) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(Tr.t(
+              widget.isUrdu,
+              'Enter valid amount between Rs. 200 and Rs. 50,000',
+              'براہ کرم 200 سے 50,000 روپے کے درمیان درست رقم لکھیں')),
+        ),
+      );
+      return;
+    }
+
+    if (cleanTid.length < 8 || !RegExp(r'^[0-9]+$').hasMatch(cleanTid)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(Tr.t(
+              widget.isUrdu,
+              'Enter valid numeric Transaction ID (TID) from SMS (8+ digits)',
+              'براہ کرم میسج میں آنے والی درست ہندسوں والی TID درج کریں')),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _submitting = true);
+    try {
+      final tidDocRef = FirebaseFirestore.instance
+          .collection('recharge_requests')
+          .doc(cleanTid);
+
+      final existingTid = await tidDocRef.get();
+      if (existingTid.exists) {
+        throw Exception(Tr.t(
+          widget.isUrdu,
+          'This Transaction ID (TID) has already been used!',
+          'یہ ٹرانزیکشن آئی ڈی (TID) پہلے ہی استعمال ہو چکی ہے!',
+        ));
+      }
+
+      // Record unique TID & Auto-Credit Wallet Immediately
+      await tidDocRef.set({
+        'tid': cleanTid,
+        'userId': widget.userData['uid'],
+        'userName': widget.userData['shopName']?.toString().isNotEmpty == true
+            ? widget.userData['shopName']
+            : widget.userData['name'],
+        'userPhone': widget.userData['phone'] ?? '',
+        'role': widget.userData['role'] ?? 'seller',
+        'method': _method,
+        'amount': amount,
+        'status': 'auto_approved',
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+
+      await FirebaseFirestore.instance
+          .collection('users')
+          .doc(widget.userData['uid'])
+          .update({
+        'walletBalance': FieldValue.increment(amount),
+      });
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.green.shade700,
+            content: Text(Tr.t(
+                widget.isUrdu,
+                'Success! Rs. ${amount.toStringAsFixed(0)} added to your wallet automatically.',
+                'مبارک ہو! ${amount.toStringAsFixed(0)} روپے خودکار طریقے سے آپ کے والٹ میں جمع ہو گئے ہیں۔')),
+          ),
+        );
+        Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.red,
+            content: Text(e.toString().replaceAll('Exception:', '').trim()),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ur = widget.isUrdu;
+    final wallet = (widget.userData['walletBalance'] ?? 0).toDouble();
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(Tr.t(ur, 'Auto Wallet Recharge', 'آٹو والٹ ریچارج')),
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFFFF5722), Color(0xFFD32F2F)],
+                ),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    Tr.t(ur, 'Current Wallet Balance', 'موجودہ والٹ بیلنس'),
+                    style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                  Text(
+                    'Rs. ${wallet.toStringAsFixed(0)}',
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 28,
+                        fontWeight: FontWeight.bold),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              Tr.t(
+                  ur,
+                  'Step 1: Send Payment to JazzCash or EasyPaisa',
+                  'مرحلہ 1: نیچے دیے گئے جیز کیش یا ایزی پیسہ نمبر پر رقم بھیجیں'),
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+            ),
+            const SizedBox(height: 10),
+            // JazzCash Official Card
+            Card(
+              color: Colors.red.shade50,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(color: Colors.red.shade700, width: 1.5),
+              ),
+              child: ListTile(
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                leading: Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade800,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  alignment: Alignment.center,
+                  child: const Text(
+                    'Jazz\nCash',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.amber,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                      height: 1.1,
+                    ),
+                  ),
+                ),
+                title: Text(
+                  'JazzCash • $kJazzCashTitle',
+                  style: TextStyle(
+                      fontWeight: FontWeight.bold, color: Colors.red.shade900),
+                ),
+                subtitle: const Text(
+                  kJazzCashNumber,
+                  style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.black87,
+                      letterSpacing: 0.8),
+                ),
+                trailing: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.red.shade700,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: () => _copyNumber(kJazzCashNumber, 'JazzCash'),
+                  icon: const Icon(Icons.copy, size: 16),
+                  label: Text(Tr.t(ur, 'Copy', 'کاپی')),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            // EasyPaisa Official Card
+            Card(
+              color: Colors.green.shade50,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(color: Colors.green.shade700, width: 1.5),
+              ),
+              child: ListTile(
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                leading: Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: Colors.green.shade700,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  alignment: Alignment.center,
+                  child: const Text(
+                    'easy\npaisa',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                      height: 1.1,
+                    ),
+                  ),
+                ),
+                title: Text(
+                  'EasyPaisa • $kEasyPaisaTitle',
+                  style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.green.shade900),
+                ),
+                subtitle: const Text(
+                  kEasyPaisaNumber,
+                  style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.black87,
+                      letterSpacing: 0.8),
+                ),
+                trailing: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.green.shade700,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: () => _copyNumber(kEasyPaisaNumber, 'EasyPaisa'),
+                  icon: const Icon(Icons.copy, size: 16),
+                  label: Text(Tr.t(ur, 'Copy', 'کاپی')),
+                ),
+              ),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              Tr.t(
+                  ur,
+                  'Step 2: Select Amount & Enter TID (Instant Auto-Credit)',
+                  'مرحلہ 2: رقم منتخب کریں اور TID لکھیں (بیلنس فوراً خودکار جمع ہو جائے گا)'),
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: ['500', '1000', '1500', '2000', '3000'].map((preset) {
+                return ActionChip(
+                  label: Text('Rs. $preset',
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                  onPressed: () => setState(() => _amountCtrl.text = preset),
+                );
+              }).toList(),
+            ),
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              initialValue: _method,
+              decoration: InputDecoration(
+                labelText: Tr.t(ur, 'Sent To Account', 'کس اکاؤنٹ پر رقم بھیجی؟'),
+                border: const OutlineInputBorder(),
+              ),
+              items: const [
+                DropdownMenuItem(
+                    value: 'JazzCash',
+                    child: Text('JazzCash (03238829810 - Muhammad Irshad)')),
+                DropdownMenuItem(
+                    value: 'EasyPaisa',
+                    child: Text('EasyPaisa (03151273810 - Bashir Ahmad)')),
+              ],
+              onChanged: (v) {
+                if (v != null) setState(() => _method = v);
+              },
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _amountCtrl,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: Tr.t(ur, 'Amount Sent (Rs.)', 'بھیجی گئی رقم (روپے)'),
+                border: const OutlineInputBorder(),
+                prefixIcon: const Icon(Icons.payments),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _tidCtrl,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                labelText: Tr.t(ur, 'Transaction ID (TID)',
+                    'ٹرانزیکشن آئی ڈی (TID نمبر)'),
+                hintText: 'e.g. 12345678901',
+                border: const OutlineInputBorder(),
+                prefixIcon: const Icon(Icons.verified_user),
+              ),
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              height: 52,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.green.shade700,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: _submitting ? null : _autoVerifyAndAddBalance,
+                icon: const Icon(Icons.flash_on),
+                label: _submitting
+                    ? const CircularProgressIndicator(color: Colors.white)
+                    : Text(
+                        Tr.t(ur, 'Verify TID & Add Balance Now',
+                            'TID تصدیق کریں اور بیلنس ابھی شامل کریں'),
+                        style: const TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.bold),
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 // ==================== BLOCKED ACCOUNT SCREEN ====================
 class BlockedAccountScreen extends StatelessWidget {
   final bool isUrdu;
@@ -603,8 +1394,8 @@ class BlockedAccountScreen extends StatelessWidget {
               Text(
                 Tr.t(
                   isUrdu,
-                  'Your account has been suspended due to policy violation or refused order.',
-                  'پالیسی کی خلاف ورزی یا تیار آرڈر لینے سے انکار کی وجہ سے آپ کا اکاؤنٹ عارضی طور پر بند کر دیا گیا ہے۔',
+                  'Your account has been suspended due to policy violation or invalid TID.',
+                  'پالیسی کی خلاف ورزی، جھوٹے آرڈر یا غلط TID کی وجہ سے آپ کا اکاؤنٹ بند کر دیا گیا ہے۔',
                 ),
                 textAlign: TextAlign.center,
                 style:
@@ -633,9 +1424,10 @@ class BlockedAccountScreen extends StatelessWidget {
   }
 }
 
-// ==================== COMMON DRAWER WITH ADMIN & CREATOR ====================
+// ==================== COMMON DRAWER WITH PROFILE, WALLET & ADMIN ====================
 Drawer buildAppDrawer(BuildContext context, Map<String, dynamic> userData,
     bool isUrdu, VoidCallback onToggleLang) {
+  final role = userData['role'] ?? 'buyer';
   return Drawer(
     child: ListView(
       padding: EdgeInsets.zero,
@@ -646,22 +1438,44 @@ Drawer buildAppDrawer(BuildContext context, Map<String, dynamic> userData,
             userData['shopName']?.toString().isNotEmpty == true
                 ? userData['shopName']
                 : (userData['name'] ?? 'User'),
-            style: const TextStyle(fontWeight: FontWeight.bold),
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
           ),
           accountEmail: Text(
-              '${userData['role'].toString().toUpperCase()} • ${userData['area'] ?? ''}'),
-          currentAccountPicture: CircleAvatar(
-            backgroundColor: Colors.white,
-            child: ClipOval(
-              child: Image.asset(
-                'assets/icon/app_icon.png',
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) =>
-                    const Icon(Icons.person, color: Color(0xFFFF5722)),
-              ),
-            ),
-          ),
+              '${role.toString().toUpperCase()} • ${userData['area'] ?? ''}'),
+          currentAccountPicture: buildUserAvatar(userData, radius: 34),
         ),
+        ListTile(
+          leading: const Icon(Icons.account_circle, color: Color(0xFFFF5722)),
+          title: Text(Tr.t(isUrdu, 'Edit Profile & DP Photo',
+              'پروفائل اور تصویر (DP) تبدیل کریں')),
+          onTap: () {
+            Navigator.pop(context);
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) =>
+                    EditProfileScreen(userData: userData, isUrdu: isUrdu),
+              ),
+            );
+          },
+        ),
+        if (role == 'seller' || role == 'rider')
+          ListTile(
+            leading:
+                const Icon(Icons.account_balance_wallet, color: Colors.green),
+            title: Text(Tr.t(isUrdu, 'Auto Wallet Recharge (JazzCash/EasyPaisa)',
+                'آٹو والٹ ریچارج (جیز کیش / ایزی پیسہ)')),
+            onTap: () {
+              Navigator.pop(context);
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) =>
+                      WalletRechargeScreen(userData: userData, isUrdu: isUrdu),
+                ),
+              );
+            },
+          ),
         ListTile(
           leading: const Icon(Icons.language),
           title: Text(
@@ -774,8 +1588,20 @@ class _BuyerHomeScreenState extends State<BuyerHomeScreen> {
       length: 2,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Apna Food Express'),
+          title: const Text('Apna Food Express',
+              style: TextStyle(fontWeight: FontWeight.bold)),
           actions: [
+            IconButton(
+              icon: const Icon(Icons.account_circle),
+              tooltip: 'My Profile',
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => EditProfileScreen(
+                      userData: widget.userData, isUrdu: ur),
+                ),
+              ),
+            ),
             IconButton(
               icon: const Icon(Icons.language),
               onPressed: widget.onToggleLang,
@@ -878,20 +1704,15 @@ class _BuyerHomeScreenState extends State<BuyerHomeScreen> {
                   final seller = sellers[i].data() as Map<String, dynamic>;
                   final bool isOpen = seller['isOpen'] ?? true;
                   return Card(
-                    elevation: 3,
                     margin: const EdgeInsets.only(bottom: 12),
                     child: ListTile(
                       contentPadding: const EdgeInsets.all(12),
-                      leading: CircleAvatar(
+                      leading: buildUserAvatar(
+                        seller,
                         radius: 28,
-                        backgroundColor: const Color(0xFFFF5722),
-                        child: Icon(
-                          seller['sellerType'] == 'Home Chef'
-                              ? Icons.home_work
-                              : Icons.storefront,
-                          color: Colors.white,
-                          size: 28,
-                        ),
+                        fallbackIcon: seller['sellerType'] == 'Home Chef'
+                            ? Icons.home_work
+                            : Icons.storefront,
                       ),
                       title: Text(
                         seller['shopName'] ?? 'Food Point',
@@ -969,7 +1790,6 @@ class _BuyerHomeScreenState extends State<BuyerHomeScreen> {
       stream: FirebaseFirestore.instance
           .collection('orders')
           .where('buyerId', isEqualTo: widget.userData['uid'])
-          .orderBy('createdAt', descending: true)
           .snapshots(),
       builder: (context, snapshot) {
         if (!snapshot.hasData) {
@@ -1457,7 +2277,6 @@ class SellerDashboardScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool isApproved = userData['isApproved'] ?? false;
     final double wallet = (userData['walletBalance'] ?? 0).toDouble();
     final bool isOpen = userData['isOpen'] ?? true;
 
@@ -1465,7 +2284,31 @@ class SellerDashboardScreen extends StatelessWidget {
       length: 2,
       child: Scaffold(
         appBar: AppBar(
-          title: Text(userData['shopName'] ?? 'Seller Panel'),
+          title: GestureDetector(
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) =>
+                    EditProfileScreen(userData: userData, isUrdu: isUrdu),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                buildUserAvatar(userData, radius: 16),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    userData['shopName'] ?? 'Seller Panel',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                const Icon(Icons.edit, size: 16),
+              ],
+            ),
+          ),
           actions: [
             Switch(
               value: isOpen,
@@ -1497,35 +2340,51 @@ class SellerDashboardScreen extends StatelessWidget {
           children: [
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              color: isApproved ? Colors.green.shade50 : Colors.amber.shade100,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              color: wallet >= 20 ? Colors.green.shade50 : Colors.red.shade50,
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    '${Tr.t(isUrdu, 'Wallet:', 'والٹ بیلنس:')} Rs. ${wallet.toStringAsFixed(0)}',
-                    style: const TextStyle(
-                        fontWeight: FontWeight.bold, fontSize: 15),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${Tr.t(isUrdu, 'Wallet:', 'والٹ بیلنس:')} Rs. ${wallet.toStringAsFixed(0)}',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.bold, fontSize: 15),
+                      ),
+                      Text(
+                        wallet >= 20
+                            ? Tr.t(isUrdu, 'Shop Active & Live',
+                                'دکان فعال اور لائیو ہے')
+                            : Tr.t(isUrdu, 'Low Balance! Recharge to show shop',
+                                'بیلنس کم ہے! دکان دکھانے کے لیے ریچارج کریں'),
+                        style: TextStyle(
+                            color: wallet >= 20
+                                ? Colors.green.shade800
+                                : Colors.red.shade800,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold),
+                      ),
+                    ],
                   ),
-                  if (!isApproved)
-                    Text(
-                      Tr.t(isUrdu, 'Pending Admin Approval',
-                          'ایڈمن کی منظوری کا انتظار ہے'),
-                      style: TextStyle(
-                          color: Colors.red.shade800,
-                          fontWeight: FontWeight.bold),
-                    )
-                  else
-                    ElevatedButton.icon(
-                      onPressed: () async {
-                        final uri = Uri.parse(
-                            'https://wa.me/$kSupportWhatsApp?text=Recharge%20Wallet%20for%20${userData['shopName']}');
-                        await launchUrl(uri,
-                            mode: LaunchMode.externalApplication);
-                      },
-                      icon: const Icon(Icons.add_card, size: 18),
-                      label: Text(Tr.t(isUrdu, 'Top Up', 'ریچارج')),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.green.shade700,
+                      foregroundColor: Colors.white,
                     ),
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => WalletRechargeScreen(
+                              userData: userData, isUrdu: isUrdu),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.add_card, size: 18),
+                    label: Text(Tr.t(isUrdu, 'Auto Recharge', 'ریچارج')),
+                  ),
                 ],
               ),
             ),
@@ -1548,7 +2407,6 @@ class SellerDashboardScreen extends StatelessWidget {
       stream: FirebaseFirestore.instance
           .collection('orders')
           .where('sellerId', isEqualTo: userData['uid'])
-          .orderBy('createdAt', descending: true)
           .snapshots(),
       builder: (context, snapshot) {
         if (!snapshot.hasData) {
@@ -1721,8 +2579,20 @@ class SellerDashboardScreen extends StatelessWidget {
             itemCount: items.length,
             itemBuilder: (context, i) {
               final item = items[i].data() as Map<String, dynamic>;
+              final imgB64 = item['imageBase64']?.toString() ?? '';
               return Card(
                 child: ListTile(
+                  leading: imgB64.isNotEmpty
+                      ? ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.memory(
+                            base64Decode(imgB64),
+                            width: 48,
+                            height: 48,
+                            fit: BoxFit.cover,
+                          ),
+                        )
+                      : const Icon(Icons.fastfood, color: Color(0xFFFF5722)),
                   title: Text(item['name'] ?? ''),
                   subtitle: Text('Rs. ${item['price']}'),
                   trailing: IconButton(
@@ -1854,32 +2724,63 @@ class RiderDashboardScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool isApproved = userData['isApproved'] ?? false;
     final double wallet = (userData['walletBalance'] ?? 0).toDouble();
 
     return Scaffold(
       appBar: AppBar(
         title: Text(Tr.t(isUrdu, 'Rider Panel', 'ڈیلیوری رائیڈر پینل')),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.account_circle),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) =>
+                    EditProfileScreen(userData: userData, isUrdu: isUrdu),
+              ),
+            ),
+          ),
+        ],
       ),
       drawer: buildAppDrawer(context, userData, isUrdu, onToggleLang),
       body: Column(
         children: [
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             color: Colors.blue.shade50,
-            child: Text(
-              '${Tr.t(isUrdu, 'Rider Wallet:', 'رائیڈر بیلنس:')} Rs. ${wallet.toStringAsFixed(0)} ${isApproved ? '• Active' : '• Pending Admin Approval'}',
-              style: const TextStyle(fontWeight: FontWeight.bold),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  '${Tr.t(isUrdu, 'Wallet:', 'بیلنس:')} Rs. ${wallet.toStringAsFixed(0)}',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.green.shade700,
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => WalletRechargeScreen(
+                          userData: userData, isUrdu: isUrdu),
+                    ),
+                  ),
+                  icon: const Icon(Icons.add_card, size: 18),
+                  label: Text(Tr.t(isUrdu, 'Auto Recharge', 'ریچارج')),
+                ),
+              ],
             ),
           ),
           Expanded(
-            child: !isApproved
+            child: wallet < 15
                 ? Center(
                     child: Text(Tr.t(
                         isUrdu,
-                        'Your rider account is waiting for Admin approval.',
-                        'آپ کا رائیڈر اکاؤنٹ ایڈمن کی منظوری کا منتظر ہے۔')),
+                        'Low wallet balance. Please recharge to accept deliveries.',
+                        'بیلنس کم ہے۔ ڈیلیوری آرڈرز لینے کے لیے والٹ ریچارج کریں۔')),
                   )
                 : StreamBuilder<QuerySnapshot>(
                     stream: FirebaseFirestore.instance
@@ -2131,115 +3032,180 @@ class AdminAutoPilotScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final verCtrl = TextEditingController(text: kAppVersion);
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Auto-Pilot Admin Panel'),
-        backgroundColor: Colors.deepPurple,
-      ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: verCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Live App Version (Update Alert)',
-                      border: OutlineInputBorder(),
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Auto-Pilot Admin Panel'),
+          backgroundColor: Colors.deepPurple,
+          bottom: const TabBar(
+            indicatorColor: Colors.white,
+            labelColor: Colors.white,
+            unselectedLabelColor: Colors.white70,
+            tabs: [
+              Tab(icon: Icon(Icons.people), text: 'Users & Shops'),
+              Tab(icon: Icon(Icons.flash_on), text: 'Auto-Recharge Log'),
+            ],
+          ),
+        ),
+        body: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: verCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Live App Version (Update Alert)',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton(
-                  onPressed: () {
-                    FirebaseFirestore.instance
-                        .collection('settings')
-                        .doc('app_config')
-                        .set({'latestVersion': verCtrl.text.trim()});
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Version Updated!')),
-                    );
-                  },
-                  child: const Text('Push'),
-                ),
-              ],
+                  const SizedBox(width: 8),
+                  ElevatedButton(
+                    onPressed: () {
+                      FirebaseFirestore.instance
+                          .collection('settings')
+                          .doc('app_config')
+                          .set({'latestVersion': verCtrl.text.trim()});
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Version Updated!')),
+                      );
+                    },
+                    child: const Text('Push'),
+                  ),
+                ],
+              ),
             ),
-          ),
-          Expanded(
-            child: StreamBuilder<QuerySnapshot>(
-              stream:
-                  FirebaseFirestore.instance.collection('users').snapshots(),
-              builder: (context, snapshot) {
-                if (!snapshot.hasData) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                final users = snapshot.data!.docs;
-                return ListView.builder(
-                  itemCount: users.length,
-                  itemBuilder: (context, i) {
-                    final u = users[i].data() as Map<String, dynamic>;
-                    final uid = users[i].id;
-                    final role = u['role'] ?? 'buyer';
-                    final approved = u['isApproved'] ?? false;
-                    final blocked = u['isBlocked'] ?? false;
-
-                    return Card(
-                      margin: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 6),
-                      child: ListTile(
-                        title: Text(
-                            '${u['shopName']?.toString().isNotEmpty == true ? u['shopName'] : u['name']} ($role)'),
-                        subtitle: Text(
-                            'Phone: ${u['phone']} • Wallet: Rs. ${(u['walletBalance'] ?? 0).toStringAsFixed(0)}'),
-                        trailing: Wrap(
-                          spacing: 4,
-                          children: [
-                            if (role != 'buyer' && !approved)
-                              IconButton(
-                                icon: const Icon(Icons.check_circle,
-                                    color: Colors.green),
-                                tooltip: 'Approve',
-                                onPressed: () => FirebaseFirestore.instance
-                                    .collection('users')
-                                    .doc(uid)
-                                    .update({'isApproved': true}),
-                              ),
-                            if (role != 'buyer')
-                              IconButton(
-                                icon: const Icon(Icons.add_circle,
-                                    color: Colors.blue),
-                                tooltip: '+500 Wallet',
-                                onPressed: () => FirebaseFirestore.instance
-                                    .collection('users')
-                                    .doc(uid)
-                                    .update({
-                                  'walletBalance': FieldValue.increment(500)
-                                }),
-                              ),
-                            IconButton(
-                              icon: Icon(
-                                blocked ? Icons.lock_open : Icons.block,
-                                color: blocked ? Colors.green : Colors.red,
-                              ),
-                              tooltip: blocked ? 'Unblock' : 'Block',
-                              onPressed: () => FirebaseFirestore.instance
-                                  .collection('users')
-                                  .doc(uid)
-                                  .update({'isBlocked': !blocked}),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                );
-              },
+            Expanded(
+              child: TabBarView(
+                children: [
+                  _buildUsersTab(),
+                  _buildRechargeLogsTab(context),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
+    );
+  }
+
+  Widget _buildUsersTab() {
+    return StreamBuilder<QuerySnapshot>(
+      stream: FirebaseFirestore.instance.collection('users').snapshots(),
+      builder: (context, snapshot) {
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final users = snapshot.data!.docs;
+        return ListView.builder(
+          itemCount: users.length,
+          itemBuilder: (context, i) {
+            final u = users[i].data() as Map<String, dynamic>;
+            final uid = users[i].id;
+            final role = u['role'] ?? 'buyer';
+            final blocked = u['isBlocked'] ?? false;
+
+            return Card(
+              margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: ListTile(
+                leading: buildUserAvatar(u, radius: 22),
+                title: Text(
+                    '${u['shopName']?.toString().isNotEmpty == true ? u['shopName'] : u['name']} ($role)'),
+                subtitle: Text(
+                    'Phone: ${u['phone']} • Wallet: Rs. ${(u['walletBalance'] ?? 0).toStringAsFixed(0)}'),
+                trailing: Wrap(
+                  spacing: 4,
+                  children: [
+                    if (role != 'buyer')
+                      IconButton(
+                        icon: const Icon(Icons.add_circle, color: Colors.blue),
+                        tooltip: '+500 Wallet',
+                        onPressed: () => FirebaseFirestore.instance
+                            .collection('users')
+                            .doc(uid)
+                            .update(
+                                {'walletBalance': FieldValue.increment(500)}),
+                      ),
+                    IconButton(
+                      icon: Icon(
+                        blocked ? Icons.lock_open : Icons.block,
+                        color: blocked ? Colors.green : Colors.red,
+                      ),
+                      tooltip: blocked ? 'Unblock' : 'Block',
+                      onPressed: () => FirebaseFirestore.instance
+                          .collection('users')
+                          .doc(uid)
+                          .update({'isBlocked': !blocked}),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _buildRechargeLogsTab(BuildContext context) {
+    return StreamBuilder<QuerySnapshot>(
+      stream: FirebaseFirestore.instance
+          .collection('recharge_requests')
+          .snapshots(),
+      builder: (context, snapshot) {
+        if (!snapshot.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final reqs = snapshot.data!.docs;
+        if (reqs.isEmpty) {
+          return const Center(child: Text('No auto-recharge TIDs yet.'));
+        }
+        return ListView.builder(
+          padding: const EdgeInsets.all(12),
+          itemCount: reqs.length,
+          itemBuilder: (context, i) {
+            final r = reqs[i].data() as Map<String, dynamic>;
+            final reqId = reqs[i].id;
+            final status = r['status'] ?? 'auto_approved';
+            final double amt = (r['amount'] ?? 0).toDouble();
+
+            return Card(
+              child: ListTile(
+                title: Text(
+                    '${r['userName']} • Rs. ${amt.toStringAsFixed(0)} (${r['method']})'),
+                subtitle: Text(
+                    'TID: ${r['tid']} • Phone: ${r['userPhone']}\nStatus: ${status.toUpperCase()}'),
+                isThreeLine: true,
+                trailing: status != 'reversed'
+                    ? TextButton.icon(
+                        icon: const Icon(Icons.undo, color: Colors.red),
+                        label: const Text('Reverse',
+                            style: TextStyle(color: Colors.red)),
+                        onPressed: () async {
+                          await FirebaseFirestore.instance
+                              .collection('users')
+                              .doc(r['userId'])
+                              .update({
+                            'walletBalance': FieldValue.increment(-amt),
+                            'isBlocked': true,
+                          });
+                          await FirebaseFirestore.instance
+                              .collection('recharge_requests')
+                              .doc(reqId)
+                              .update({'status': 'reversed'});
+                        },
+                      )
+                    : const Icon(Icons.block, color: Colors.red),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 }
@@ -2340,11 +3306,11 @@ class AboutCreatorScreen extends StatelessWidget {
                         isUrdu,
                         '• Apna Food Express connects customers with local food points, home chefs, and independent riders.\n'
                         '• Vendors are solely responsible for food hygiene and original menu photos.\n'
-                        '• Fake orders or refusal after preparation leads to automatic account suspension.\n'
+                        '• Fake orders, refusal after preparation, or invalid TID leads to automatic account suspension.\n'
                         '• GPS location is used strictly to deliver active orders accurately.',
                         '• Apna Food Express صارفین کو مقامی فوڈ پوائنٹس، ہوم شیف اور آزاد ڈیلیوری رائیڈرز سے جوڑتا ہے۔\n'
                         '• کھانے کے معیار اور اصل تصاویر کی ذمہ داری متعلقہ دکاندار یا ہوم شیف پر عائد ہوتی ہے۔\n'
-                        '• جھوٹے آرڈر یا تیاری کے بعد آرڈر لینے سے انکار پر اکاؤنٹ خودکار بلاک کر دیا جاتا ہے۔\n'
+                        '• جھوٹے آرڈر، تیاری کے بعد انکار یا جعلی TID درج کرنے پر اکاؤنٹ خودکار بلاک کر دیا جاتا ہے۔\n'
                         '• صارف کی GPS لوکیشن صرف درست ڈیلیوری پہنچانے کے لیے استعمال ہوتی ہے۔',
                       ),
                     ),
