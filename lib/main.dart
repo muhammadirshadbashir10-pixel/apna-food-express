@@ -1368,9 +1368,10 @@ class _SellerDashboardScreenState extends State {
         ],
       ),
       body: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        children: [
-          Card(
+  padding: const EdgeInsets.all(24),
+  child: Column(
+  children: [
+    Card(
             color: Colors.amber[100],
             child: const Padding(
               padding: EdgeInsets.all(16.0),
