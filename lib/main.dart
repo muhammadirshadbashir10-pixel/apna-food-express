@@ -66,7 +66,7 @@ class AppState extends ChangeNotifier {
 
   String broadcastBanner = "✨ جمعہ مبارک! تمام آرڈرز پر خصوصی ڈسکاؤنٹ کوڈ JUMMA استعمال کریں! ✨";
 
-  List deals = [
+  List> deals = [
     {
       'id': '1',
       'shop': 'Vehari Burger Lab',
@@ -101,14 +101,14 @@ class AppState extends ChangeNotifier {
     }
   ];
 
-  List orders = [];
-  Map followers = {};
+  List> orders = [];
+  Map<String, List<String>> followers = {};
 
   AppState() {
     _loadFromPreferences();
   }
 
-  Future _loadFromPreferences() async {
+  Future<void> _loadFromPreferences() async {
     final prefs = await SharedPreferences.getInstance();
     userId = prefs.getString('userId');
     userRole = prefs.getString('userRole');
@@ -122,7 +122,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future saveUser(String id, String name, String email, String phone, String role, String city) async {
+  Future<void> saveUser(String id, String name, String email, String phone, String role, String city) async {
     final prefs = await SharedPreferences.getInstance();
     userId = id;
     userName = name;
@@ -162,17 +162,17 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void placeOrder(Map order) {
+  void placeOrder(Map<String, dynamic> order) {
     orders.add(order);
     notifyListeners();
   }
 
-  void addDeal(Map deal) {
+  void addDeal(Map<String, dynamic> deal) {
     deals.insert(0, deal);
     notifyListeners();
   }
 
-  void editDeal(String dealId, Map updatedData) {
+  void editDeal(String dealId, Map<String, dynamic> updatedData) {
     final index = deals.indexWhere((d) => d['id'] == dealId);
     if (index != -1) {
       deals[index] = {...deals[index], ...updatedData};
@@ -187,10 +187,10 @@ class AppState extends ChangeNotifier {
 
   void toggleFollow(String shopId, String uid) {
     followers.putIfAbsent(shopId, () => []);
-    if (followers[shopId].contains(uid)) {
-      followers[shopId].remove(uid);
+    if (followers[shopId]!.contains(uid)) {
+      followers[shopId]!.remove(uid);
     } else {
-      followers[shopId].add(uid);
+      followers[shopId]!.add(uid);
     }
     notifyListeners();
   }
@@ -200,14 +200,14 @@ class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key});
 
   @override
-  State createState() => _OnboardingScreenState();
+  State<OnboardingScreen> createState() => _OnboardingScreenState();
 }
 
-class _OnboardingScreenState extends State {
+class _OnboardingScreenState extends State<OnboardingScreen> {
   final PageController _pageController = PageController();
   int _currentPage = 0;
 
-  final List _scenes = [
+  final List> _scenes = [
     {
       'title': 'پورا پاکستان، بہترین ذائقے! 🇵🇰',
       'desc': 'اب پورے پاکستان کے بہترین فوڈ پوائنٹس، گھریلو ہوم شیفس اور مزیدار پکوان ایک ہی جگہ پر تلاش کریں!',
@@ -249,16 +249,16 @@ class _OnboardingScreenState extends State {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Text(_scenes[idx]['icon'], style: const TextStyle(fontSize: 100)),
+                      Text(_scenes[idx]['icon']!, style: const TextStyle(fontSize: 100)),
                       const SizedBox(height: 32),
                       Text(
-                        _scenes[idx]['title'],
+                        _scenes[idx]['title']!,
                         textAlign: TextAlign.center,
                         style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Color(0xFFFF6B00)),
                       ),
                       const SizedBox(height: 16),
                       Text(
-                        _scenes[idx]['desc'],
+                        _scenes[idx]['desc']!,
                         textAlign: TextAlign.center,
                         style: TextStyle(fontSize: 16, color: Colors.grey[700], height: 1.4),
                       ),
@@ -317,10 +317,10 @@ class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
   @override
-  State createState() => _LoginScreenState();
+  State<LoginScreen> createState() => _LoginScreenState();
 }
 
-class _LoginScreenState extends State {
+class _LoginScreenState extends State<LoginScreen> {
   final _emailCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   final _nameCtrl = TextEditingController();
@@ -329,7 +329,7 @@ class _LoginScreenState extends State {
   String _selectedCity = 'وہاڑی (Vehari)';
   bool _isSignUp = false;
 
-  final List _cities = ['وہاڑی (Vehari)', 'ملتان (Multan)', 'لاہور (Lahore)', 'کراچی (Karachi)', 'اسلام آباد (Islamabad)'];
+  final List<String> _cities = ['وہاڑی (Vehari)', 'ملتان (Multan)', 'لاہور (Lahore)', 'کراچی (Karachi)', 'اسلام آباد (Islamabad)'];
 
   void _handleSubmit() async {
     if (_emailCtrl.text.isEmpty || _passCtrl.text.isEmpty || (_isSignUp && _nameCtrl.text.isEmpty)) {
@@ -339,7 +339,7 @@ class _LoginScreenState extends State {
       return;
     }
 
-    final state = Provider.of(context, listen: false) as AppState;
+    final state = Provider.of<AppState>(context, listen: false);
     String mockId = DateTime.now().millisecondsSinceEpoch.toString();
 
     await state.saveUser(
@@ -448,15 +448,17 @@ class _LoginScreenState extends State {
                   ),
                 ),
                 const SizedBox(height: 16),
-                DropdownButtonFormField(
-                  value: _selectedCity,
+                DropdownButtonFormField<String>(
+                  initialValue: _selectedCity,
                   decoration: InputDecoration(
                     labelText: 'شہر منتخب کریں (City)',
                     prefixIcon: const Icon(Icons.location_city),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                   ),
-                  items: _cities.map((city) => DropdownMenuItem(value: city, child: Text(city.toString()))).toList(),
-                  onChanged: (val) => setState(() => _selectedCity = val.toString()),
+                  items: _cities.map((city) => DropdownMenuItem<String>(value: city, child: Text(city))).toList(),
+                  onChanged: (val) {
+                    if (val != null) setState(() => _selectedCity = val);
+                  },
                 ),
                 const SizedBox(height: 16),
               ],
@@ -531,13 +533,13 @@ class CustomerMainScreen extends StatefulWidget {
   const CustomerMainScreen({super.key});
 
   @override
-  State createState() => _CustomerMainScreenState();
+  State<CustomerMainScreen> createState() => _CustomerMainScreenState();
 }
 
-class _CustomerMainScreenState extends State {
+class _CustomerMainScreenState extends State<CustomerMainScreen> {
   int _currentIndex = 0;
 
-  final List _screens = [
+  final List<Widget> _screens = [
     const CustomerHomeScreen(),
     const PreOrderChatListScreen(),
     const OrderTrackerScreen(),
@@ -570,7 +572,7 @@ class CustomerHomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final state = Provider.of(context) as AppState;
+    final state = Provider.of<AppState>(context);
     return Scaffold(
       appBar: AppBar(
         title: Text('${state.userCity} کے کھانے 🇵🇰', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
@@ -647,7 +649,7 @@ class CustomerHomeScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildDealVIPCard(BuildContext context, Map deal, AppState state) {
+  Widget _buildDealVIPCard(BuildContext context, Map<String, dynamic> deal, AppState state) {
     bool isFollowing = state.followers[deal['shopId']]?.contains(state.userId) ?? false;
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -721,14 +723,14 @@ class CustomerHomeScreen extends StatelessWidget {
 }
 
 class BookingDetailsScreen extends StatefulWidget {
-  final Map deal;
+  final Map<String, dynamic> deal;
   const BookingDetailsScreen({super.key, required this.deal});
 
   @override
-  State createState() => _BookingDetailsScreenState();
+  State<BookingDetailsScreen> createState() => _BookingDetailsScreenState();
 }
 
-class _BookingDetailsScreenState extends State {
+class _BookingDetailsScreenState extends State<BookingDetailsScreen> {
   String _bookingType = 'Home Delivery';
   int _guests = 1;
   int _advancePayment = 0;
@@ -833,7 +835,7 @@ class _BookingDetailsScreenState extends State {
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), minimumSize: const Size(double.infinity, 52)),
               onPressed: () {
-                final state = Provider.of(context, listen: false) as AppState;
+                final state = Provider.of<AppState>(context, listen: false);
                 state.placeOrder({
                   'id': DateTime.now().millisecondsSinceEpoch.toString(),
                   'shop': widget.deal['shop'],
@@ -871,11 +873,11 @@ class AiAssistantScreen extends StatefulWidget {
   const AiAssistantScreen({super.key});
 
   @override
-  State createState() => _AiAssistantScreenState();
+  State<AiAssistantScreen> createState() => _AiAssistantScreenState();
 }
 
-class _AiAssistantScreenState extends State {
-  final List _chatMessages = [
+class _AiAssistantScreenState extends State<AiAssistantScreen> {
+  final List<String> _chatMessages = [
     "مرحبا! میں ہوں اپنا AI اسسٹنٹ۔ میں آپ کو پورے پاکستان کی بیسٹ آفرز ڈھونڈنے میں مدد کر سکتا ہوں۔",
     "صارف: مجھے 500 روپے کے اندر کوئی اچھی ڈیل بتائیں؟"
   ];
@@ -996,11 +998,11 @@ class PreOrderNegotiationScreen extends StatefulWidget {
   const PreOrderNegotiationScreen({super.key});
 
   @override
-  State createState() => _PreOrderNegotiationScreenState();
+  State<PreOrderNegotiationScreen> createState() => _PreOrderNegotiationScreenState();
 }
 
-class _PreOrderNegotiationScreenState extends State {
-  final List _messages = [
+class _PreOrderNegotiationScreenState extends State<PreOrderNegotiationScreen> {
+  final List> _messages = [
     {'sender': 'customer', 'text': 'سلام! کیا آپ اس ویک اینڈ ڈیل پر کچھ رعایت دے سکتے ہیں؟ ہم 3 فیملیز آ رہے ہیں۔', 'time': '09:42 AM', 'status': 'seen'},
     {'sender': 'seller', 'text': 'وعلیکم السلام! آرڈر بڑا ہے اس لیے ہم آپ کو 1500 روپے کی جگہ 1300 روپے میں فری ڈیلیوری دے دیں گے۔', 'time': '09:45 AM', 'status': 'seen'},
   ];
@@ -1157,16 +1159,16 @@ class RiderDashboardScreen extends StatefulWidget {
   const RiderDashboardScreen({super.key});
 
   @override
-  State createState() => _RiderDashboardScreenState();
+  State<RiderDashboardScreen> createState() => _RiderDashboardScreenState();
 }
 
-class _RiderDashboardScreenState extends State {
+class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
   final _tidCtrl = TextEditingController();
   bool _dutyStatus = true;
 
   @override
   Widget build(BuildContext context) {
-    final state = Provider.of(context) as AppState;
+    final state = Provider.of<AppState>(context);
     return Scaffold(
       appBar: AppBar(
         title: const Text('رائیڈر پورٹل 🛵', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -1331,10 +1333,10 @@ class SellerDashboardScreen extends StatefulWidget {
   const SellerDashboardScreen({super.key});
 
   @override
-  State createState() => _SellerDashboardScreenState();
+  State<SellerDashboardScreen> createState() => _SellerDashboardScreenState();
 }
 
-class _SellerDashboardScreenState extends State {
+class _SellerDashboardScreenState extends State<SellerDashboardScreen> {
   final _titleCtrl = TextEditingController();
   final _descCtrl = TextEditingController();
   final _priceCtrl = TextEditingController();
@@ -1342,7 +1344,7 @@ class _SellerDashboardScreenState extends State {
 
   @override
   Widget build(BuildContext context) {
-    final state = Provider.of(context) as AppState;
+    final state = Provider.of<AppState>(context);
     return Scaffold(
       appBar: AppBar(
         title: const Text('سیلر پورٹل 👩‍🍳', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -1477,7 +1479,7 @@ class ShopQrPosterScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final state = Provider.of(context) as AppState;
+    final state = Provider.of<AppState>(context);
     String shopUrl = 'apnafoodexpress://shop/${state.userId ?? "test_shop"}';
 
     return Scaffold(
@@ -1583,7 +1585,7 @@ class AppSettingsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final state = Provider.of(context) as AppState;
+    final state = Provider.of<AppState>(context);
     return Scaffold(
       appBar: AppBar(title: const Text('سیٹنگز (Settings)')),
       body: ListView(
@@ -1680,10 +1682,10 @@ class UserGuideScreen extends StatefulWidget {
   const UserGuideScreen({super.key});
 
   @override
-  State createState() => _UserGuideScreenState();
+  State<UserGuideScreen> createState() => _UserGuideScreenState();
 }
 
-class _UserGuideScreenState extends State {
+class _UserGuideScreenState extends State<UserGuideScreen> {
   final _pinCtrl = TextEditingController();
 
   void _checkAdminPin() {
@@ -1771,12 +1773,12 @@ class _UserGuideScreenState extends State {
     );
   }
 
-  Widget _buildGuideTab(List steps) {
+  Widget _buildGuideTab(List<String> steps) {
     return ListView(
       padding: const EdgeInsets.all(24),
       children: steps.map((s) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 8.0),
-        child: Text(s.toString(), style: const TextStyle(fontSize: 16, height: 1.4)),
+        child: Text(s, style: const TextStyle(fontSize: 16, height: 1.4)),
       )).toList(),
     );
   }
@@ -1786,10 +1788,10 @@ class AdminAutoPilotPanel extends StatefulWidget {
   const AdminAutoPilotPanel({super.key});
 
   @override
-  State createState() => _AdminAutoPilotPanelState();
+  State<AdminAutoPilotPanel> createState() => _AdminAutoPilotPanelState();
 }
 
-class _AdminAutoPilotPanelState extends State {
+class _AdminAutoPilotPanelState extends State<AdminAutoPilotPanel> {
   final _bannerCtrl = TextEditingController();
   final _jazzCashCtrl = TextEditingController();
   final _easyPaisaCtrl = TextEditingController();
@@ -1798,7 +1800,7 @@ class _AdminAutoPilotPanelState extends State {
   @override
   void initState() {
     super.initState();
-    final state = Provider.of(context, listen: false) as AppState;
+    final state = Provider.of<AppState>(context, listen: false);
     _bannerCtrl.text = state.broadcastBanner;
     _jazzCashCtrl.text = state.jazzCashNo;
     _easyPaisaCtrl.text = state.easyPaisaNo;
@@ -1807,7 +1809,7 @@ class _AdminAutoPilotPanelState extends State {
 
   @override
   Widget build(BuildContext context) {
-    final state = Provider.of(context) as AppState;
+    final state = Provider.of<AppState>(context);
     return Scaffold(
       appBar: AppBar(
         backgroundColor: const Color(0xFFFF6B00),
