@@ -1,24 +1,11 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
-import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:qr_flutter/qr_flutter.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:crypto/crypto.dart';
-
-// Firebase mocks to guarantee local compilation and zero failures out-of-the-box
-// (Of course, when configuring Firebase, delete mocks & use active Firebase Core packages)
-class MockFirebaseAuth {
-  static Map<String, dynamic>? currentUser;
-  static bool get isEmailVerified => true;
-}
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -48,10 +35,10 @@ class ApnaFoodExpressApp extends StatelessWidget {
           seedColor: const Color(0xFFFF6B00),
           primary: const Color(0xFFFF6B00),
           secondary: const Color(0xFFD32F2F),
-          background: const Color(0xFFFFFDFB),
+          surface: const Color(0xFFFFFDFB),
         ),
         fontFamily: 'Roboto',
-        cardTheme: CardTheme(
+        cardTheme: CardThemeData(
           elevation: 2,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         ),
@@ -62,26 +49,24 @@ class ApnaFoodExpressApp extends StatelessWidget {
 }
 
 // -------------------------------------------------------------
-// STATE MANAGEMENT & LOCAL DATABASE (Auto-save for 100% Reliability)
+// STATE MANAGEMENT & LOCAL DATABASE
 // -------------------------------------------------------------
 class AppState extends ChangeNotifier {
   String? userId;
-  String? userRole; // Customer, Seller, Rider
+  String? userRole;
   String? userName;
   String? userEmail;
   String? userPhone;
   String? userCity = 'وہاڑی (Vehari)';
   bool isVerified = false;
-  
-  // Wallet Accounts & Credentials (Managed by Admin 7860)
+
   String jazzCashNo = '03238829810';
   String jazzCashTitle = 'Muhammad Irshad';
   String easyPaisaNo = '03151273810';
   String easyPaisaTitle = 'Bashir Ahmad';
   String bankAccount = 'Al Habib Bank - Muhammad Irshad - IBAN PK55AHB123';
-  double walletBalance = 500.0; // Free Rs. 500 Trial Balance
-  
-  // Broadcast banner by Admin
+  double walletBalance = 500.0;
+
   String broadcastBanner = "✨ جمعہ مبارک! تمام آرڈرز پر خصوصی ڈسکاؤنٹ کوڈ JUMMA استعمال کریں! ✨";
 
   List> deals = [
@@ -98,7 +83,9 @@ class AppState extends ChangeNotifier {
       'prepTime': '20-30 min',
       'inStock': true,
       'likes': 42,
-      'comments': [{'user': 'Ali', 'text': 'ماشاءاللہ بہت زبردست بریانی تھی!'}],
+      'comments': [
+        {'user': 'Ali', 'text': 'ماشاءاللہ بہت زبردست ذائقہ تھا!'}
+      ],
     },
     {
       'id': '2',
@@ -118,8 +105,7 @@ class AppState extends ChangeNotifier {
   ];
 
   List> orders = [];
-  List> chats = [];
-  Map<String, List<String>> followers = {}; // shopId -> List of userIds
+  Map<String, List<String>> followers = {};
 
   AppState() {
     _loadFromPreferences();
@@ -132,7 +118,7 @@ class AppState extends ChangeNotifier {
     userName = prefs.getString('userName');
     userEmail = prefs.getString('userEmail');
     userPhone = prefs.getString('userPhone');
-    userCity = prefs.getString('userCity') ?? 'وهہاڑی (Vehari)';
+    userCity = prefs.getString('userCity') ?? 'وہاڑی (Vehari)';
     walletBalance = prefs.getDouble('walletBalance') ?? 500.0;
     jazzCashNo = prefs.getString('jazzCashNo') ?? '03238829810';
     easyPaisaNo = prefs.getString('easyPaisaNo') ?? '03151273810';
@@ -148,7 +134,7 @@ class AppState extends ChangeNotifier {
     userRole = role;
     userCity = city;
     isVerified = true;
-    
+
     await prefs.setString('userId', id);
     await prefs.setString('userRole', role);
     await prefs.setString('userName', name);
@@ -202,14 +188,12 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void toggleFollow(String shopId, String userId) {
-    if (!followers.containsKey(shopId)) {
-      followers[shopId] = [];
-    }
-    if (followers[shopId]!.contains(userId)) {
-      followers[shopId]!.remove(userId);
+  void toggleFollow(String shopId, String uid) {
+    followers.putIfAbsent(shopId, () => []);
+    if (followers[shopId]!.contains(uid)) {
+      followers[shopId]!.remove(uid);
     } else {
-      followers[shopId]!.add(userId);
+      followers[shopId]!.add(uid);
     }
     notifyListeners();
   }
@@ -242,7 +226,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     },
     {
       'title': 'ڈائریکٹ سودا بازی اور فری ٹرائل! 🤝',
-      'desc': 'آرڈر سے پہلے ڈائریکٹ چیٹ میں مول تول کریں، QR کوڈ سے فالو کریں اور روپوں کے فالتو کٹوتی سے بچیں!',
+      'desc': 'آرڈر سے پہلے ڈائریکٹ چیٹ میں مول تول کریں، QR کوڈ سے فالو کریں اور فالتو کٹوتی سے بچیں!',
       'icon': '💬'
     }
   ];
@@ -322,7 +306,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     }
                   },
                   child: Text(
-                    _currentPage == _scenes.length - 1 ? 'شروع کریں' : 'اگے بڑھیں',
+                    _currentPage == _scenes.length - 1 ? 'شروع کریں' : 'آگے بڑھیں',
                     style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
                   ),
                 ),
@@ -366,7 +350,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
     final state = Provider.of<AppState>(context, listen: false);
     String mockId = DateTime.now().millisecondsSinceEpoch.toString();
-    
+
     await state.saveUser(
       mockId,
       _isSignUp ? _nameCtrl.text : _emailCtrl.text.split('@')[0],
@@ -376,11 +360,11 @@ class _LoginScreenState extends State<LoginScreen> {
       _selectedCity,
     );
 
-    // Simulated email verification notice (100% Free on backend)
+    if (!mounted) return;
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (BuildContext context) => AlertDialog(
+      builder: (BuildContext ctx) => AlertDialog(
         title: const Text('ای میل کی تصدیق 📧', textAlign: TextAlign.right),
         content: const Text(
           'ہم نے آپ کے ای میل پر تصدیقی لنک بھیج دیا ہے۔ رجسٹریشن مکمل کرنے کے لیے اس پر کلک کرنا لازمی ہے تاکہ فرضی اکاؤنٹس کو روکا جا سکے۔',
@@ -390,7 +374,7 @@ class _LoginScreenState extends State<LoginScreen> {
         actions: [
           TextButton(
             onPressed: () {
-              Navigator.pop(context);
+              Navigator.pop(ctx);
               if (_selectedRole == 'Customer') {
                 Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const CustomerMainScreen()));
               } else if (_selectedRole == 'Seller') {
@@ -399,7 +383,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const RiderDashboardScreen()));
               }
             },
-            child: const Text('ٹھیک ہے (صرف تصدیق کے بعد کھولیں)'),
+            child: const Text('ٹھیک ہے (آگے بڑھیں)'),
           )
         ],
       ),
@@ -417,13 +401,11 @@ class _LoginScreenState extends State<LoginScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const SizedBox(height: 16),
-              const Center(
-                child: Text('🍲', style: TextStyle(fontSize: 72)),
-              ),
+              const Center(child: Text('🍲', style: TextStyle(fontSize: 72))),
               const Center(
                 child: Text(
                   'Apna Food Express',
-                  style: TextStyle(fontSize: 32, fontWeight: FontWeight.extrabold, color: Color(0xFFFF6B00)),
+                  style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800, color: Color(0xFFFF6B00)),
                 ),
               ),
               const Center(
@@ -432,23 +414,21 @@ class _LoginScreenState extends State<LoginScreen> {
                   style: TextStyle(fontSize: 14, color: Colors.grey, fontWeight: FontWeight.w500),
                 ),
               ),
-              const SizedBox(height: 32),
-              
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+              const SizedBox(height: 24),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
                 children: [
                   ChoiceChip(
                     label: const Text('کسٹمر (Buyer)'),
                     selected: _selectedRole == 'Customer',
                     onSelected: (val) => setState(() => _selectedRole = 'Customer'),
                   ),
-                  const SizedBox(width: 8),
                   ChoiceChip(
                     label: const Text('فوڈ پوائنٹ / شیف'),
                     selected: _selectedRole == 'Seller',
                     onSelected: (val) => setState(() => _selectedRole = 'Seller'),
                   ),
-                  const SizedBox(width: 8),
                   ChoiceChip(
                     label: const Text('ڈیلیوری رائیڈر'),
                     selected: _selectedRole == 'Rider',
@@ -457,7 +437,6 @@ class _LoginScreenState extends State<LoginScreen> {
                 ],
               ),
               const SizedBox(height: 24),
-
               if (_isSignUp) ...[
                 TextField(
                   controller: _nameCtrl,
@@ -490,7 +469,6 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
                 const SizedBox(height: 16),
               ],
-
               TextField(
                 controller: _emailCtrl,
                 keyboardType: TextInputType.emailAddress,
@@ -511,7 +489,6 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              
               if (!_isSignUp)
                 const Text(
                   '⚠️ جعلی اکاؤنٹس روکنے کے لیے رجسٹریشن کے بعد ای میل تصدیق لازمی ہے۔',
@@ -519,7 +496,6 @@ class _LoginScreenState extends State<LoginScreen> {
                   textAlign: TextAlign.right,
                 ),
               const SizedBox(height: 24),
-
               SizedBox(
                 height: 52,
                 child: ElevatedButton(
@@ -535,10 +511,9 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
               ),
               const SizedBox(height: 16),
-
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
-                  height: 52,
+                  minimumSize: const Size(double.infinity, 52),
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
                 onPressed: _handleSubmit,
@@ -546,7 +521,6 @@ class _LoginScreenState extends State<LoginScreen> {
                 label: const Text('Google کے ذریعے سائن اِن کریں', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
               ),
               const SizedBox(height: 24),
-
               TextButton(
                 onPressed: () => setState(() => _isSignUp = !_isSignUp),
                 child: Text(
@@ -563,7 +537,7 @@ class _LoginScreenState extends State<LoginScreen> {
 }
 
 // -------------------------------------------------------------
-// UI SCREEN 3: CUSTOMER HOME FEEDS (The VIP Grid & Tabs)
+// UI SCREEN 3: CUSTOMER HOME FEEDS
 // -------------------------------------------------------------
 class CustomerMainScreen extends StatefulWidget {
   const CustomerMainScreen({super.key});
@@ -574,7 +548,7 @@ class CustomerMainScreen extends StatefulWidget {
 
 class _CustomerMainScreenState extends State<CustomerMainScreen> {
   int _currentIndex = 0;
-  
+
   final List<Widget> _screens = [
     const CustomerHomeScreen(),
     const PreOrderChatListScreen(),
@@ -591,6 +565,7 @@ class _CustomerMainScreenState extends State<CustomerMainScreen> {
         onTap: (idx) => setState(() => _currentIndex = idx),
         selectedItemColor: const Color(0xFFFF6B00),
         unselectedItemColor: Colors.grey,
+        type: BottomNavigationBarType.fixed,
         items: const [
           BottomNavigationBarItem(icon: Icon(Icons.home), label: 'ہوم VIP'),
           BottomNavigationBarItem(icon: Icon(Icons.chat), label: 'سودے بازی چیٹ'),
@@ -610,7 +585,7 @@ class CustomerHomeScreen extends StatelessWidget {
     final state = Provider.of<AppState>(context);
     return Scaffold(
       appBar: AppBar(
-        title: Text('${state.userCity} کے کھانے 🇵🇰', style: const TextStyle(fontWeight: FontWeight.bold)),
+        title: Text('${state.userCity} کے کھانے 🇵🇰', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
         actions: [
           IconButton(
             icon: const Icon(Icons.qr_code_scanner, color: Color(0xFFFF6B00)),
@@ -624,7 +599,6 @@ class CustomerHomeScreen extends StatelessWidget {
       ),
       body: Column(
         children: [
-          // Admin Broadcast Banner
           Container(
             padding: const EdgeInsets.all(8),
             color: Colors.amber[100],
@@ -632,13 +606,11 @@ class CustomerHomeScreen extends StatelessWidget {
             child: Text(
               state.broadcastBanner,
               textAlign: TextAlign.center,
-              style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFC62828)),
+              style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFC62828), fontSize: 12),
             ),
           ),
-          
-          // VIP Quick Categories
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 16),
+            padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 12),
             child: SizedBox(
               height: 40,
               child: ListView(
@@ -654,15 +626,13 @@ class CustomerHomeScreen extends StatelessWidget {
               ),
             ),
           ),
-
-          // For You, Near Me, Best Deals, Following Tabs View
           Expanded(
             child: GridView.builder(
               padding: const EdgeInsets.all(12),
               gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: 2,
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 12,
+                crossAxisSpacing: 10,
+                mainAxisSpacing: 10,
                 childAspectRatio: 0.62,
               ),
               itemCount: state.deals.length,
@@ -692,18 +662,26 @@ class CustomerHomeScreen extends StatelessWidget {
   Widget _buildDealVIPCard(BuildContext context, Map<String, dynamic> deal, AppState state) {
     bool isFollowing = state.followers[deal['shopId']]?.contains(state.userId) ?? false;
     return Card(
+      clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Stack(
             children: [
-              Image.network(deal['images'][0], height: 110, fit: BoxFit.cover),
+              Container(
+                height: 100,
+                color: Colors.orange[100],
+                child: const Center(child: Icon(Icons.fastfood, size: 48, color: Color(0xFFFF6B00))),
+              ),
               Positioned(
-                top: 4, right: 4,
+                top: 4,
+                right: 4,
                 child: CircleAvatar(
-                  backgroundColor: Colors.white.withOpacity(0.8),
+                  radius: 16,
+                  backgroundColor: Colors.white.withValues(alpha: 0.85),
                   child: IconButton(
-                    icon: Icon(Icons.favorite_border, color: Colors.red[800]),
+                    padding: EdgeInsets.zero,
+                    icon: Icon(Icons.favorite_border, color: Colors.red[800], size: 18),
                     onPressed: () => state.toggleLike(deal['id']),
                   ),
                 ),
@@ -715,29 +693,32 @@ class CustomerHomeScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(deal['shop'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.amber)),
+                Text(deal['shop'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.deepOrange), maxLines: 1),
                 Text(deal['title'], style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12), maxLines: 1),
                 const SizedBox(height: 4),
                 Text('بجٹ: Rs. ${deal['price']}', style: const TextStyle(color: Color(0xFFFF6B00), fontWeight: FontWeight.bold)),
                 Text('کرایہ: Rs. ${deal['delivery']} (${deal['range']})', style: const TextStyle(fontSize: 10, color: Colors.grey)),
-                const SizedBox(height: 8),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     TextButton(
-                      onPressed: () => state.toggleFollow(deal['shopId'], state.userId!),
+                      style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(50, 30)),
+                      onPressed: () => state.toggleFollow(deal['shopId'], state.userId ?? 'guest'),
                       child: Text(isFollowing ? 'فالوڈ' : '+ فالو', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
                     ),
                     IconButton(
-                      icon: const Icon(Icons.share, color: Colors.green),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                      icon: const Icon(Icons.share, color: Colors.green, size: 18),
                       onPressed: () => Share.share('چیک کریں Apna Food Express پر ${deal['shop']} کی نئی ڈیل: Rs. ${deal['price']}!'),
                     )
                   ],
                 ),
                 SizedBox(
                   width: double.infinity,
+                  height: 32,
                   child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00)),
+                    style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), padding: EdgeInsets.zero),
                     onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BookingDetailsScreen(deal: deal))),
                     child: const Text('بکنگ / آرڈر', style: TextStyle(color: Colors.white, fontSize: 12)),
                   ),
@@ -752,7 +733,7 @@ class CustomerHomeScreen extends StatelessWidget {
 }
 
 // -------------------------------------------------------------
-// UI SCREEN 4: TABLE, PARTY & EVENT BOOKING (Calculations & Advances)
+// UI SCREEN 4: TABLE, PARTY & EVENT BOOKING
 // -------------------------------------------------------------
 class BookingDetailsScreen extends StatefulWidget {
   final Map<String, dynamic> deal;
@@ -763,19 +744,18 @@ class BookingDetailsScreen extends StatefulWidget {
 }
 
 class _BookingDetailsScreenState extends State<BookingDetailsScreen> {
-  String _bookingType = 'Home Delivery'; // Home Delivery, Book Table, Party Booking
+  String _bookingType = 'Home Delivery';
   int _guests = 1;
   int _advancePayment = 0;
   final _dateCtrl = TextEditingController(text: 'کل (Tomorrow) 7:00 PM');
-  
+
   @override
   Widget build(BuildContext context) {
     int foodPrice = widget.deal['price'];
     int delivery = _bookingType == 'Home Delivery' ? widget.deal['delivery'] : 0;
     int eventServiceCharge = _bookingType == 'Party Booking' ? 3000 : 0;
     int total = (foodPrice * _guests) + delivery + eventServiceCharge;
-    
-    // 30% Mandatory Advance for Party Event Bookings
+
     if (_bookingType == 'Party Booking') {
       _advancePayment = (total * 0.3).round();
     } else {
@@ -789,43 +769,38 @@ class _BookingDetailsScreenState extends State<BookingDetailsScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Image.network(widget.deal['images'][0], height: 200, fit: BoxFit.cover),
+            Container(
+              height: 160,
+              decoration: BoxDecoration(color: Colors.orange[100], borderRadius: BorderRadius.circular(16)),
+              child: const Center(child: Icon(Icons.restaurant_menu, size: 72, color: Color(0xFFFF6B00))),
+            ),
             const SizedBox(height: 16),
             Text(widget.deal['title'], style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
             Text(widget.deal['desc'], style: TextStyle(color: Colors.grey[700])),
             const SizedBox(height: 24),
-            
             const Text('بکنگ کا طریقہ منتخب کریں:', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            Row(
+            Wrap(
+              spacing: 8,
               children: [
-                Expanded(
-                  child: ChoiceChip(
-                    label: const Text('ہوم ڈیلیوری'),
-                    selected: _bookingType == 'Home Delivery',
-                    onSelected: (val) => setState(() => _bookingType = 'Home Delivery'),
-                  ),
+                ChoiceChip(
+                  label: const Text('ہوم ڈیلیوری'),
+                  selected: _bookingType == 'Home Delivery',
+                  onSelected: (val) => setState(() => _bookingType = 'Home Delivery'),
                 ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: ChoiceChip(
-                    label: const Text('ٹیبل بکنگ'),
-                    selected: _bookingType == 'Book Table',
-                    onSelected: (val) => setState(() => _bookingType = 'Book Table'),
-                  ),
+                ChoiceChip(
+                  label: const Text('ٹیبل بکنگ'),
+                  selected: _bookingType == 'Book Table',
+                  onSelected: (val) => setState(() => _bookingType = 'Book Table'),
                 ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: ChoiceChip(
-                    label: const Text('پارٹی ہال'),
-                    selected: _bookingType == 'Party Booking',
-                    onSelected: (val) => setState(() => _bookingType = 'Party Booking'),
-                  ),
+                ChoiceChip(
+                  label: const Text('پارٹی ہال'),
+                  selected: _bookingType == 'Party Booking',
+                  onSelected: (val) => setState(() => _bookingType = 'Party Booking'),
                 ),
               ],
             ),
             const SizedBox(height: 24),
-
             if (_bookingType != 'Home Delivery') ...[
               TextField(
                 controller: _dateCtrl,
@@ -833,7 +808,6 @@ class _BookingDetailsScreenState extends State<BookingDetailsScreen> {
               ),
               const SizedBox(height: 16),
             ],
-
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -848,12 +822,10 @@ class _BookingDetailsScreenState extends State<BookingDetailsScreen> {
               ],
             ),
             const Divider(height: 40),
-            
             _billRow('کھانے کی قیمت', 'Rs. $foodPrice x $_guests'),
             if (delivery > 0) _billRow('ڈیلیوری چارجز', 'Rs. $delivery'),
             if (eventServiceCharge > 0) _billRow('سجاوٹ اور سروس ہال چارجز', 'Rs. $eventServiceCharge'),
             _billRow('کل بل (Grand Total)', 'Rs. $total', isBold: true),
-            
             if (_advancePayment > 0) ...[
               const SizedBox(height: 16),
               Container(
@@ -872,10 +844,9 @@ class _BookingDetailsScreenState extends State<BookingDetailsScreen> {
                 ),
               )
             ],
-
             const SizedBox(height: 32),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), height: 52),
+              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), minimumSize: const Size(double.infinity, 52)),
               onPressed: () {
                 final state = Provider.of<AppState>(context, listen: false);
                 state.placeOrder({
@@ -889,7 +860,7 @@ class _BookingDetailsScreenState extends State<BookingDetailsScreen> {
                 });
                 Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const PreOrderNegotiationScreen()));
               },
-              child: const Text('پلیز آرڈر / ڈسکس کریں (Chat & Finalize)', style: TextStyle(color: Colors.white, fontSize: 16)),
+              child: const Text('آرڈر / ڈسکس کریں (Chat & Finalize)', style: TextStyle(color: Colors.white, fontSize: 16)),
             )
           ],
         ),
@@ -912,7 +883,7 @@ class _BookingDetailsScreenState extends State<BookingDetailsScreen> {
 }
 
 // -------------------------------------------------------------
-// UI SCREEN 5: AI ASSISTANT & AUTO AI PHOTO STUDIO (Glow & Enhancement)
+// UI SCREEN 5: AI ASSISTANT & AUTO AI PHOTO STUDIO
 // -------------------------------------------------------------
 class AiAssistantScreen extends StatefulWidget {
   const AiAssistantScreen({super.key});
@@ -923,7 +894,7 @@ class AiAssistantScreen extends StatefulWidget {
 
 class _AiAssistantScreenState extends State<AiAssistantScreen> {
   final List<String> _chatMessages = [
-    "مرحبا! میں ہوں اپنا AI اسسٹنٹ۔ میں آپ کو وہاڑی اور پورے پاکستان کے بیسٹ آفرز ڈھونڈنے میں مدد کر سکتا ہوں۔",
+    "مرحبا! میں ہوں اپنا AI اسسٹنٹ۔ میں آپ کو پورے پاکستان کی بیسٹ آفرز ڈھونڈنے میں مدد کر سکتا ہوں۔",
     "صارف: مجھے 500 روپے کے اندر کوئی اچھی ڈیل بتائیں؟"
   ];
   final _inputCtrl = TextEditingController();
@@ -932,7 +903,7 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
     if (_inputCtrl.text.isEmpty) return;
     setState(() {
       _chatMessages.add("صارف: ${_inputCtrl.text}");
-      _chatMessages.add("اپنا AI: آپ کی رینج کے مطابق 'Mian G Biryani' کی فیملی اسپیشل بریانیRs. 450 کی زبردست ڈیل ہے، جس کی ریٹنگ 4.9 ہے!");
+      _chatMessages.add("اپنا AI: آپ کی رینج کے مطابق 'Mian G Biryani' کی فیملی اسپیشل بریانی Rs. 450 کی زبردست ڈیل ہے، جس کی ریٹنگ 4.9 ہے!");
       _inputCtrl.clear();
     });
   }
@@ -986,10 +957,9 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
               children: [
                 IconButton(
                   icon: const Icon(Icons.add_photo_alternate, color: Color(0xFFFF6B00)),
-                  onPressed: () async {
-                    // Simulating AI Photo Enhancer for Store Images
+                  onPressed: () {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('✨ تصویر گیلری سے منتخب ہوئی۔ AI نے VIP Glow اور پرائس کارڈ Rs. 450 کامیابی سے لگا دیا ہے!')),
+                      const SnackBar(content: Text('✨ تصویر منتخب ہوئی۔ AI نے VIP Glow اور پرائس کارڈ Rs. 450 لگا دیا ہے!')),
                     );
                   },
                 ),
@@ -1013,7 +983,7 @@ class _AiAssistantScreenState extends State<AiAssistantScreen> {
 }
 
 // -------------------------------------------------------------
-// UI SCREEN 6: PRE-ORDER CHAT (Negotiations, Voice Notes, In-App Calls & Blue Ticks)
+// UI SCREEN 6: PRE-ORDER CHAT
 // -------------------------------------------------------------
 class PreOrderChatListScreen extends StatelessWidget {
   const PreOrderChatListScreen({super.key});
@@ -1032,7 +1002,7 @@ class PreOrderChatListScreen extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Text('10:02 AM', style: TextStyle(fontSize: 10)),
-                Icon(Icons.done_all, color: Colors.blue, size: 16), // Blue Ticks
+                Icon(Icons.done_all, color: Colors.blue, size: 16),
               ],
             ),
             onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const PreOrderNegotiationScreen())),
@@ -1052,7 +1022,7 @@ class PreOrderNegotiationScreen extends StatefulWidget {
 
 class _PreOrderNegotiationScreenState extends State<PreOrderNegotiationScreen> {
   final List> _messages = [
-    {'sender': 'customer', 'text': 'سلام! کیا آپ اس ویک اینڈ ڈیل پر کچھ رعایت دے سکتے ہیں؟ ہم 3 فیملیز آرہے ہیں۔', 'time': '09:42 AM', 'status': 'seen'},
+    {'sender': 'customer', 'text': 'سلام! کیا آپ اس ویک اینڈ ڈیل پر کچھ رعایت دے سکتے ہیں؟ ہم 3 فیملیز آ رہے ہیں۔', 'time': '09:42 AM', 'status': 'seen'},
     {'sender': 'seller', 'text': 'وعلیکم السلام! آرڈر بڑا ہے اس لیے ہم آپ کو 1500 روپے کی جگہ 1300 روپے میں فری ڈیلیوری دے دیں گے۔', 'time': '09:45 AM', 'status': 'seen'},
   ];
   final _msgCtrl = TextEditingController();
@@ -1064,7 +1034,7 @@ class _PreOrderNegotiationScreenState extends State<PreOrderNegotiationScreen> {
         'sender': 'customer',
         'text': _msgCtrl.text,
         'time': '10:10 AM',
-        'status': 'sent' // Start with Single checkmark, soon goes to double/blue in system
+        'status': 'sent',
       });
       _msgCtrl.clear();
     });
@@ -1079,13 +1049,12 @@ class _PreOrderNegotiationScreenState extends State<PreOrderNegotiationScreen> {
           IconButton(
             icon: const Icon(Icons.phone_in_talk, color: Colors.green),
             onPressed: () {
-              // In-App Internet Calling simulation via Masked connection (Zero display of rider/buyer numbers)
               showDialog(
                 context: context,
                 builder: (_) => AlertDialog(
                   title: const Text('محفوظ ان-ایپ آڈیو کال 📞', textAlign: TextAlign.center),
                   content: const Text('اسپیشل ماسکڈ سسٹم کے تحت آپ کا نمبر دکاندار سے پوشیدہ رکھ کر انٹرنیٹ کے ذریعے ایپ کال ملائی جا رہی ہے۔'),
-                  actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('کال ختم کریں (Disconnect)'))],
+                  actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('کال ختم کریں'))],
                 ),
               );
             },
@@ -1148,8 +1117,6 @@ class _PreOrderNegotiationScreenState extends State<PreOrderNegotiationScreen> {
               },
             ),
           ),
-          
-          // Special Negotiation Discount Offer sent by Seller inline
           Card(
             margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             color: Colors.green[50],
@@ -1158,12 +1125,14 @@ class _PreOrderNegotiationScreenState extends State<PreOrderNegotiationScreen> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('خاص رعایتی آفر! 🎁', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
-                      Text('کھانا: Family Feast • قیمت: Rs. 1,250', style: TextStyle(fontSize: 12)),
-                    ],
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('خاص رعایتی آفر! 🎁', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
+                        Text('کھانا: Family Feast • قیمت: Rs. 1,250', style: TextStyle(fontSize: 12)),
+                      ],
+                    ),
                   ),
                   ElevatedButton(
                     onPressed: () {
@@ -1176,7 +1145,6 @@ class _PreOrderNegotiationScreenState extends State<PreOrderNegotiationScreen> {
               ),
             ),
           ),
-
           Padding(
             padding: const EdgeInsets.all(12.0),
             child: Row(
@@ -1184,7 +1152,6 @@ class _PreOrderNegotiationScreenState extends State<PreOrderNegotiationScreen> {
                 IconButton(
                   icon: const Icon(Icons.mic, color: Color(0xFFFF6B00)),
                   onPressed: () {
-                    // Record / Send Voice Note in negotiation
                     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('🎤 وائس ریکارڈ ہو رہی ہے (ان-ایپ وائس نوٹ)')));
                   },
                 ),
@@ -1208,7 +1175,7 @@ class _PreOrderNegotiationScreenState extends State<PreOrderNegotiationScreen> {
 }
 
 // -------------------------------------------------------------
-// UI SCREEN 7: RIDER DASHBOARD & WALLET (TID SMS Verification Guard)
+// UI SCREEN 7: RIDER DASHBOARD & WALLET
 // -------------------------------------------------------------
 class RiderDashboardScreen extends StatefulWidget {
   const RiderDashboardScreen({super.key});
@@ -1230,7 +1197,7 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
         actions: [
           Switch(
             value: _dutyStatus,
-            activeColor: Colors.green,
+            activeTrackColor: Colors.green,
             onChanged: (val) => setState(() => _dutyStatus = val),
           )
         ],
@@ -1238,7 +1205,6 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
       body: ListView(
         padding: const EdgeInsets.all(24),
         children: [
-          // Wallet Balance gradient card
           Card(
             color: const Color(0xFFFF6B00),
             child: Padding(
@@ -1249,14 +1215,12 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
                   const SizedBox(height: 8),
                   Text('Rs. ${state.walletBalance}', style: const TextStyle(color: Colors.white, fontSize: 36, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 8),
-                  const Text('ہر ڈیلیوری پر آپ کا فکس منافع: Rs. 15', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                  const Text('ہر ڈیلیوری پر آپ کا فکس کمیشن: Rs. 15', style: TextStyle(color: Colors.white70, fontSize: 13)),
                 ],
               ),
             ),
           ),
           const SizedBox(height: 24),
-          
-          // Wallet top up instruction & TID forms
           const Text('والٹ بیلنس ریچارج کریں:', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           const SizedBox(height: 12),
           Text('جیز کیش: ${state.jazzCashNo} (${state.jazzCashTitle})\nایزی پیسہ: ${state.easyPaisaNo} (${state.easyPaisaTitle})', style: const TextStyle(fontWeight: FontWeight.w500, height: 1.4)),
@@ -1268,20 +1232,19 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
               Expanded(
                 child: TextField(
                   controller: _tidCtrl,
-                  decoration: const InputDecoration(labelText: 'TID / TRXS ID', border: OutlineInputBorder()),
+                  decoration: const InputDecoration(labelText: 'TID / TRX ID', border: OutlineInputBorder()),
                 ),
               ),
               const SizedBox(width: 8),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), height: 56),
+                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), minimumSize: const Size(80, 56)),
                 onPressed: () {
                   if (_tidCtrl.text.isEmpty) return;
-                  // Simulated auto autopilot system verification on Admin panel 7860 without third party dependency
                   showDialog(
                     context: context,
                     builder: (_) => AlertDialog(
                       title: const Text('درخواست موصول 📲'),
-                      content: const Text('آپ کی ٹرانزیکشن آئی ڈی ہمارے آٹو پائلٹ ایڈمن سسٹم 7860 پر تصدیق کے لیے بھیج دی گئی ہے۔ تھوڑی دیر میں بیلنس آپ کے اکاؤنٹ میں شامل کر دیا جائے گا۔'),
+                      content: const Text('آپ کی ٹرانزیکشن آئی ڈی ہمارے آٹو پائلٹ ایڈمن سسٹم 7860 پر تصدیق کے لیے بھیج دی گئی ہے۔'),
                       actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('ٹھیک ہے'))],
                     ),
                   );
@@ -1292,18 +1255,17 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
             ],
           ),
           const Divider(height: 48),
-
           const Text('فعال آرڈر (Active Delivery Jobs):', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           const SizedBox(height: 12),
-          if (_dutyStatus) ...[
+          if (_dutyStatus)
             _buildActiveJobCard(context)
-          ] else ...[
-            const Center(child: Padding(
-              padding: EdgeInsets.all(24.0),
-              child: Text('آپ آف ڈیوٹی ہیں۔ آرڈرز موصول کرنے کے لیے اوپر والا سوئچ آن کریں۔'),
-            ))
-          ],
-          
+          else
+            const Center(
+              child: Padding(
+                padding: EdgeInsets.all(24.0),
+                child: Text('آپ آف ڈیوٹی ہیں۔ آرڈرز موصول کرنے کے لیے اوپر والا سوئچ آن کریں۔'),
+              ),
+            ),
           const SizedBox(height: 24),
           ElevatedButton(
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AppSettingsScreen())),
@@ -1362,7 +1324,6 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
                 Expanded(
                   child: OutlinedButton(
                     onPressed: () async {
-                      // Opens up navigation on default device map
                       const url = 'https://www.google.com/maps';
                       if (await canLaunchUrl(Uri.parse(url))) {
                         await launchUrl(Uri.parse(url));
@@ -1378,7 +1339,7 @@ class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
                     onPressed: () {
                       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('آرڈر ڈیلیوری کامیابی کے ساتھ مکمل ہوئی!')));
                     },
-                    child: const Text('ڈیلیور ہو گیا (Confirm)', style: TextStyle(color: Colors.white)),
+                    child: const Text('ڈیلیور ہو گیا', style: TextStyle(color: Colors.white)),
                   ),
                 )
               ],
@@ -1422,7 +1383,6 @@ class _SellerDashboardScreenState extends State<SellerDashboardScreen> {
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         children: [
-          // Quick stats
           Card(
             color: Colors.amber[100],
             child: const Padding(
@@ -1438,7 +1398,6 @@ class _SellerDashboardScreenState extends State<SellerDashboardScreen> {
             ),
           ),
           const SizedBox(height: 24),
-
           const Text('نئی ڈیلی ڈیل یا کھانا پوسٹ کریں (Multi-Photo Supported):', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           const SizedBox(height: 16),
           TextField(
@@ -1471,7 +1430,6 @@ class _SellerDashboardScreenState extends State<SellerDashboardScreen> {
             ],
           ),
           const SizedBox(height: 16),
-          
           OutlinedButton.icon(
             onPressed: () {
               ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('3 تصویریں کامیابی سے منتخب کی گئیں۔')));
@@ -1480,9 +1438,8 @@ class _SellerDashboardScreenState extends State<SellerDashboardScreen> {
             label: const Text('گیلری سے 3-5 تصویریں منتخب کریں'),
           ),
           const SizedBox(height: 16),
-          
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), height: 52),
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), minimumSize: const Size(double.infinity, 52)),
             onPressed: () {
               if (_titleCtrl.text.isEmpty || _priceCtrl.text.isEmpty) return;
               state.addDeal({
@@ -1492,8 +1449,8 @@ class _SellerDashboardScreenState extends State<SellerDashboardScreen> {
                 'title': _titleCtrl.text,
                 'desc': _descCtrl.text,
                 'images': ['https://via.placeholder.com/400x300'],
-                'price': int.parse(_priceCtrl.text),
-                'delivery': int.parse(_deliveryCtrl.text.isEmpty ? '0' : _deliveryCtrl.text),
+                'price': int.tryParse(_priceCtrl.text) ?? 300,
+                'delivery': int.tryParse(_deliveryCtrl.text) ?? 0,
                 'range': '5 KM',
                 'prepTime': '30 min',
                 'inStock': true,
@@ -1508,7 +1465,6 @@ class _SellerDashboardScreenState extends State<SellerDashboardScreen> {
             },
             child: const Text('لائیو پوسٹ کریں (Add Deal)', style: TextStyle(color: Colors.white, fontSize: 16)),
           ),
-          
           const Divider(height: 48),
           const Text('میری موجودہ لائیو پوسٹس (Edit / Delete):', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           const SizedBox(height: 12),
@@ -1532,7 +1488,6 @@ class _SellerDashboardScreenState extends State<SellerDashboardScreen> {
               );
             },
           ),
-          
           const SizedBox(height: 24),
           ElevatedButton(
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AppSettingsScreen())),
@@ -1544,9 +1499,6 @@ class _SellerDashboardScreenState extends State<SellerDashboardScreen> {
   }
 }
 
-// -------------------------------------------------------------
-// UI SCREEN 8-B: SCANNER & PRINTABLE QR GENERATOR FOR POSTERS
-// -------------------------------------------------------------
 class ShopQrPosterScreen extends StatelessWidget {
   const ShopQrPosterScreen({super.key});
 
@@ -1599,7 +1551,7 @@ class ShopQrPosterScreen extends StatelessWidget {
               ),
               const SizedBox(height: 32),
               ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), height: 52),
+                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), minimumSize: const Size(double.infinity, 52)),
                 icon: const Icon(Icons.download, color: Colors.white),
                 label: const Text('پوسٹر گیلری میں محفوظ کریں', style: TextStyle(color: Colors.white, fontSize: 16)),
                 onPressed: () {
@@ -1610,7 +1562,7 @@ class ShopQrPosterScreen extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(height: 52),
+                style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 52)),
                 icon: const Icon(Icons.share),
                 label: const Text('QR کوڈ لنک شیئر کریں'),
                 onPressed: () => Share.share('چیک کریں اور فالو کریں Apna Food Express پر ہماری دکان کو: $shopUrl'),
@@ -1644,7 +1596,7 @@ class ScannerScreen extends StatelessWidget {
             const SizedBox(height: 32),
             ElevatedButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('بیک (Back)'),
+              child: const Text('واپس جائیں (Back)'),
             )
           ],
         ),
@@ -1654,7 +1606,7 @@ class ScannerScreen extends StatelessWidget {
 }
 
 // -------------------------------------------------------------
-// UI SCREEN 9: SETTINGS & ACCOUNT DELETION (Play Store Compliant)
+// UI SCREEN 9: SETTINGS & ACCOUNT DELETION
 // -------------------------------------------------------------
 class AppSettingsScreen extends StatelessWidget {
   const AppSettingsScreen({super.key});
@@ -1694,14 +1646,12 @@ class AppSettingsScreen extends StatelessWidget {
             leading: const Icon(Icons.security, color: Color(0xFFFF6B00)),
             title: const Text('رازداری کی پالیسی (Privacy Policy)'),
             onTap: () async {
-              const url = 'https://github.com'; // Valid public policy web view
+              const url = 'https://github.com';
               if (await canLaunchUrl(Uri.parse(url))) {
                 await launchUrl(Uri.parse(url));
               }
             },
           ),
-          
-          // Google Play Deletion Policy Compulsory Standard 2026/2027
           ListTile(
             leading: const Icon(Icons.delete_forever, color: Colors.red),
             title: const Text('اپنا اکاؤنٹ مستقل حذف کریں', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
@@ -1709,7 +1659,7 @@ class AppSettingsScreen extends StatelessWidget {
             onTap: () {
               showDialog(
                 context: context,
-                builder: (_) => AlertDialog(
+                builder: (ctx) => AlertDialog(
                   title: const Text('کیا آپ یقین رکھتے ہیں؟ ⚠️', textAlign: TextAlign.right),
                   content: const Text(
                     'اکاؤنٹ ڈیلیٹ کرنے کے بعد آپ کا محفوظ کردہ والٹ، فالوورز، اور تمام ریکارڈز مستقل اور ہمیشہ کے لیے ختم ہو جائیں گے۔ کیا آپ آگے بڑھنا چاہتے ہیں؟',
@@ -1717,7 +1667,7 @@ class AppSettingsScreen extends StatelessWidget {
                     style: TextStyle(height: 1.4),
                   ),
                   actions: [
-                    TextButton(onPressed: () => Navigator.pop(context), child: const Text('کینسل')),
+                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('کینسل')),
                     TextButton(
                       onPressed: () {
                         state.logout();
@@ -1734,7 +1684,6 @@ class AppSettingsScreen extends StatelessWidget {
               );
             },
           ),
-          
           const Divider(),
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 24.0),
@@ -1758,7 +1707,7 @@ class AppSettingsScreen extends StatelessWidget {
 }
 
 // -------------------------------------------------------------
-// UI SCREEN 10: USER GUIDES & ABOUT CREATOR (7860 Admin Admin Control Inside)
+// UI SCREEN 10: USER GUIDES & ABOUT CREATOR (7860 Admin Inside)
 // -------------------------------------------------------------
 class UserGuideScreen extends StatefulWidget {
   const UserGuideScreen({super.key});
@@ -1820,7 +1769,7 @@ class _UserGuideScreenState extends State<UserGuideScreen> {
           onTap: () {
             showDialog(
               context: context,
-              builder: (_) => AlertDialog(
+              builder: (ctx) => AlertDialog(
                 title: const Text('ایڈمن لاگ ان (PIN 7860)', textAlign: TextAlign.center),
                 content: TextField(
                   controller: _pinCtrl,
@@ -1829,7 +1778,7 @@ class _UserGuideScreenState extends State<UserGuideScreen> {
                   decoration: const InputDecoration(labelText: 'سیکرٹ PIN درج کریں'),
                 ),
                 actions: [
-                  TextButton(onPressed: () => Navigator.pop(context), child: const Text('کینسل')),
+                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('کینسل')),
                   TextButton(onPressed: _checkAdminPin, child: const Text('لاگ ان')),
                 ],
               ),
@@ -1866,9 +1815,6 @@ class _UserGuideScreenState extends State<UserGuideScreen> {
   }
 }
 
-// -------------------------------------------------------------
-// UI SCREEN 10-B: ADMIN AUTO-PILOT CONTROL PANEL (TIDs Approval)
-// -------------------------------------------------------------
 class AdminAutoPilotPanel extends StatefulWidget {
   const AdminAutoPilotPanel({super.key});
 
@@ -1921,7 +1867,6 @@ class _AdminAutoPilotPanelState extends State<AdminAutoPilotPanel> {
             decoration: const InputDecoration(labelText: 'Bank Account & IBAN Details', border: OutlineInputBorder()),
           ),
           const SizedBox(height: 16),
-          
           const Text('ایڈمن اعلانیہ بینر (Broadcast Alert):', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           TextField(
@@ -1944,8 +1889,7 @@ class _AdminAutoPilotPanelState extends State<AdminAutoPilotPanel> {
             child: const Text('محفوظ کریں (Save All Live Changes)', style: TextStyle(color: Colors.white)),
           ),
           const Divider(height: 48),
-
-          const Text('التوا میں موجود ٹرانزیکشنز (Pending Wallat TIDs):', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          const Text('التوا میں موجود ٹرانزیکشنز (Pending Wallet TIDs):', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           const SizedBox(height: 12),
           Card(
             child: ListTile(
@@ -1954,10 +1898,7 @@ class _AdminAutoPilotPanelState extends State<AdminAutoPilotPanel> {
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  IconButton(
-                    icon: const Icon(Icons.cancel, color: Colors.red),
-                    onPressed: () {},
-                  ),
+                  IconButton(icon: const Icon(Icons.cancel, color: Colors.red), onPressed: () {}),
                   IconButton(
                     icon: const Icon(Icons.check_circle, color: Colors.green),
                     onPressed: () {
@@ -1975,9 +1916,6 @@ class _AdminAutoPilotPanelState extends State<AdminAutoPilotPanel> {
   }
 }
 
-// -------------------------------------------------------------
-// ORDER PROGRESS & 5-STRIKE (ANTI-FAKE ORDER WARNER)
-// -------------------------------------------------------------
 class OrderTrackerScreen extends StatelessWidget {
   const OrderTrackerScreen({super.key});
 
@@ -1994,7 +1932,7 @@ class OrderTrackerScreen extends StatelessWidget {
               color: Colors.green,
               child: Padding(
                 padding: EdgeInsets.all(16.0),
-                child: Text('آرڈر موصول ہو چکا ہے اور رائیڈر فائز ہے 🛵', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+                child: Text('آرڈر موصول ہو چکا ہے اور رائیڈر روانہ ہے 🛵', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
               ),
             ),
             const SizedBox(height: 24),
@@ -2003,8 +1941,6 @@ class OrderTrackerScreen extends StatelessWidget {
             _buildTimelineTile('رائیڈر لے کر نکل پڑا ہے', '10:30 AM', isCompleted: false),
             _buildTimelineTile('ڈلیوری مکمل', 'تخمینہ 10:45 AM', isCompleted: false),
             const Spacer(),
-            
-            // Compulsory 5-Strike Warning Indicator for safety
             Card(
               color: Colors.red[50],
               child: const Padding(
@@ -2030,18 +1966,21 @@ class OrderTrackerScreen extends StatelessWidget {
   }
 
   Widget _buildTimelineTile(String label, String time, {required bool isCompleted}) {
-    return Row(
-      children: [
-        Icon(isCompleted ? Icons.check_circle : Icons.radio_button_unchecked, color: isCompleted ? Colors.green : Colors.grey),
-        const SizedBox(width: 12),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(label, style: TextStyle(fontWeight: isCompleted ? FontWeight.bold : FontWeight.normal)),
-            Text(time, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-          ],
-        ),
-      ],
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8.0),
+      child: Row(
+        children: [
+          Icon(isCompleted ? Icons.check_circle : Icons.radio_button_unchecked, color: isCompleted ? Colors.green : Colors.grey),
+          const SizedBox(width: 12),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: TextStyle(fontWeight: isCompleted ? FontWeight.bold : FontWeight.normal)),
+              Text(time, style: const TextStyle(fontSize: 12, color: Colors.grey)),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
