@@ -48,9 +48,6 @@ class ApnaFoodExpressApp extends StatelessWidget {
   }
 }
 
-// -------------------------------------------------------------
-// STATE MANAGEMENT & LOCAL DATABASE
-// -------------------------------------------------------------
 class AppState extends ChangeNotifier {
   String? userId;
   String? userRole;
@@ -199,9 +196,6 @@ class AppState extends ChangeNotifier {
   }
 }
 
-// -------------------------------------------------------------
-// UI SCREEN 1: 3-SCENE ONBOARDING SCREEN
-// -------------------------------------------------------------
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key});
 
@@ -319,9 +313,6 @@ class _OnboardingScreenState extends State {
   }
 }
 
-// -------------------------------------------------------------
-// UI SCREEN 2: LOGIN & VERIFICATION SCREEN
-// -------------------------------------------------------------
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -536,9 +527,6 @@ class _LoginScreenState extends State {
   }
 }
 
-// -------------------------------------------------------------
-// UI SCREEN 3: CUSTOMER HOME FEEDS
-// -------------------------------------------------------------
 class CustomerMainScreen extends StatefulWidget {
   const CustomerMainScreen({super.key});
 
@@ -732,9 +720,6 @@ class CustomerHomeScreen extends StatelessWidget {
   }
 }
 
-// -------------------------------------------------------------
-// UI SCREEN 4: TABLE, PARTY & EVENT BOOKING
-// -------------------------------------------------------------
 class BookingDetailsScreen extends StatefulWidget {
   final Map deal;
   const BookingDetailsScreen({super.key, required this.deal});
@@ -882,9 +867,6 @@ class _BookingDetailsScreenState extends State {
   }
 }
 
-// -------------------------------------------------------------
-// UI SCREEN 5: AI ASSISTANT & AUTO AI PHOTO STUDIO
-// -------------------------------------------------------------
 class AiAssistantScreen extends StatefulWidget {
   const AiAssistantScreen({super.key});
 
@@ -982,9 +964,6 @@ class _AiAssistantScreenState extends State {
   }
 }
 
-// -------------------------------------------------------------
-// UI SCREEN 6: PRE-ORDER CHAT
-// -------------------------------------------------------------
 class PreOrderChatListScreen extends StatelessWidget {
   const PreOrderChatListScreen({super.key});
 
@@ -1174,9 +1153,6 @@ class _PreOrderNegotiationScreenState extends State {
   }
 }
 
-// -------------------------------------------------------------
-// UI SCREEN 7: RIDER DASHBOARD & WALLET
-// -------------------------------------------------------------
 class RiderDashboardScreen extends StatefulWidget {
   const RiderDashboardScreen({super.key});
 
@@ -1351,9 +1327,6 @@ class _RiderDashboardScreenState extends State {
   }
 }
 
-// -------------------------------------------------------------
-// UI SCREEN 8: SELLER MANAGEMENT PANEL & PRINTABLE QR POSTER
-// -------------------------------------------------------------
 class SellerDashboardScreen extends StatefulWidget {
   const SellerDashboardScreen({super.key});
 
@@ -1605,9 +1578,6 @@ class ScannerScreen extends StatelessWidget {
   }
 }
 
-// -------------------------------------------------------------
-// UI SCREEN 9: SETTINGS & ACCOUNT DELETION
-// -------------------------------------------------------------
 class AppSettingsScreen extends StatelessWidget {
   const AppSettingsScreen({super.key});
 
@@ -1706,9 +1676,6 @@ class AppSettingsScreen extends StatelessWidget {
   }
 }
 
-// -------------------------------------------------------------
-// UI SCREEN 10: USER GUIDES & ABOUT CREATOR (7860 Admin Inside)
-// -------------------------------------------------------------
 class UserGuideScreen extends StatefulWidget {
   const UserGuideScreen({super.key});
 
