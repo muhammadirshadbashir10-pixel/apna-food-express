@@ -1021,7 +1021,7 @@ class PreOrderNegotiationScreen extends StatefulWidget {
 }
 
 class _PreOrderNegotiationScreenState extends State<PreOrderNegotiationScreen> {
-  final List> _messages = [
+final List _messages = [
     {'sender': 'customer', 'text': 'سلام! کیا آپ اس ویک اینڈ ڈیل پر کچھ رعایت دے سکتے ہیں؟ ہم 3 فیملیز آ رہے ہیں۔', 'time': '09:42 AM', 'status': 'seen'},
     {'sender': 'seller', 'text': 'وعلیکم السلام! آرڈر بڑا ہے اس لیے ہم آپ کو 1500 روپے کی جگہ 1300 روپے میں فری ڈیلیوری دے دیں گے۔', 'time': '09:45 AM', 'status': 'seen'},
   ];
