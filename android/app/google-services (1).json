@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "113627132420",
+    "project_id": "apna-food-express-ea8a2",
+    "storage_bucket": "apna-food-express-ea8a2.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:113627132420:android:9ffa50a8daf2491bfbfb51",
+        "android_client_info": {
+          "package_name": "com.irshadeditor.apnafoodexpress"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCxZC7adN2rKREXMyutZr2oS5MbAKQ5Pz8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
