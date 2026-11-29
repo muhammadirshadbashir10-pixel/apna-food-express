@@ -16,7 +16,7 @@ dependencies:
   cloud_firestore: ^5.4.4
   image_picker: ^1.1.2
   mobile_scanner: ^5.2.3
-  record: ^5.1.2
+  record: ^6.1.2
   audioplayers: ^6.1.0
   path_provider: ^2.1.4
   url_launcher: ^6.3.1
