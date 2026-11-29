@@ -1483,6 +1483,7 @@ class _SellerDashboardScreenState extends State {
           )
         ],
       ),
+     ),  
     );
   }
 }
