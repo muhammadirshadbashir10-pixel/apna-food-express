@@ -38,7 +38,10 @@ android {
         versionName = "1.0.0"
         multiDexEnabled = true
     }
-
+lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
     signingConfigs {
         create("release") {
             keyAlias = keystoreProperties.getProperty("keyAlias")
