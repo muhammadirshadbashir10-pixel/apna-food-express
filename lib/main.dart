@@ -1,21 +1,28 @@
-
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:record/record.dart';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+  await Firebase.initializeApp();
   runApp(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider(create: (_) => AppState()),
-      ],
+    ChangeNotifierProvider(
+      create: (_) => AppState()..init(),
       child: const ApnaFoodExpressApp(),
     ),
   );
@@ -30,287 +37,324 @@ class ApnaFoodExpressApp extends StatelessWidget {
       title: 'Apna Food Express',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        useMaterial3: true,
-        primaryColor: const Color(0xFFFF6B00),
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFFFF6B00),
-          primary: const Color(0xFFFF6B00),
-          secondary: const Color(0xFFD32F2F),
-          surface: const Color(0xFFFFFDFB),
+          seedColor: const Color(0xFFFF5722),
+          primary: const Color(0xFFFF5722),
+          secondary: const Color(0xFFFFC107),
         ),
+        useMaterial3: true,
         fontFamily: 'Roboto',
-        cardTheme: CardThemeData(
-          elevation: 2,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        ),
       ),
-      home: const OnboardingScreen(),
+      home: const RootGate(),
     );
   }
 }
 
-class AppState extends ChangeNotifier {
-  String? userId;
-  String? userRole;
-  String? userName;
-  String? userEmail;
-  String? userPhone;
-  String? userCity = 'وہاڑی (Vehari)';
-  bool isVerified = false;
+class RootGate extends StatelessWidget {
+  const RootGate({super.key});
 
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    if (state.isLoading) {
+      return const Scaffold(
+        body: Center(child: CircularProgressIndicator(color: Color(0xFFFF5722))),
+      );
+    }
+    if (!state.seenOnboarding) {
+      return const OnboardingScreen();
+    }
+    if (state.userRole == null) {
+      return const LoginScreen();
+    }
+    if (state.userRole == 'seller') {
+      return const SellerDashboardScreen();
+    }
+    if (state.userRole == 'rider') {
+      return const RiderDashboardScreen();
+    }
+    return const CustomerMainScreen();
+  }
+}
+
+class AppState extends ChangeNotifier {
+  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  bool isLoading = true;
+  bool seenOnboarding = false;
+  String? userRole;
+  String userId = '';
+  String userName = '';
+  String userPhone = '';
+  String userCity = 'Vehari';
+  String? filterShopId;
+
+  // Live Admin Config synced with Firestore
+  String bannerText = '🔥 خوش آمدید! وہاڑی اور پورے پاکستان کی بہترین لائیو فوڈ ڈیلز';
   String jazzCashNo = '03238829810';
-  String jazzCashTitle = 'Muhammad Irshad';
   String easyPaisaNo = '03151273810';
-  String easyPaisaTitle = 'Bashir Ahmad';
-  String bankAccount = 'Al Habib Bank - Muhammad Irshad - IBAN PK55AHB123';
+  String bankDetails = 'Meezan Bank - Muhammad Irshad';
+
+  // Rider State
+  bool riderOnline = true;
   double walletBalance = 500.0;
 
-  String broadcastBanner = "✨ جمعہ مبارک! تمام آرڈرز پر خصوصی ڈسکاؤنٹ کوڈ JUMMA استعمال کریں! ✨";
+  StreamSubscription? _configSub;
 
-  List deals = [
-    {
-      'id': '1',
-      'shop': 'Vehari Burger Lab',
-      'shopId': 'seller_1',
-      'title': 'WEEKEND SPECIAL COMBO DEAL! 🍔',
-      'desc': 'Smoky Chicken Tikka & Seekh Kebabs with hot Naan, Raita & Salad. Perfect for a family dinner!',
-      'images': ['https://via.placeholder.com/400x300'],
-      'price': 650,
-      'delivery': 50,
-      'range': '5 KM',
-      'prepTime': '20-30 min',
-      'inStock': true,
-      'likes': 42,
-      'comments': [
-        {'user': 'Ali', 'text': 'ماشاءاللہ بہت زبردست ذائقہ تھا!'}
-      ],
-    },
-    {
-      'id': '2',
-      'shop': 'Mian G Biryani',
-      'shopId': 'seller_2',
-      'title': 'Special Chicken Biryani Deal 🍛',
-      'desc': 'Family pack with 3 plates Biryani, 1L Raita and fresh Salad. Authentic taste!',
-      'images': ['https://via.placeholder.com/400x300'],
-      'price': 450,
-      'delivery': 30,
-      'range': '3 KM',
-      'prepTime': '15-20 min',
-      'inStock': true,
-      'likes': 89,
-      'comments': [],
-    }
-  ];
-
-  List orders = [];
-  Map followers = {};
-
-  AppState() {
-    _loadFromPreferences();
-  }
-
-  Future _loadFromPreferences() async {
+  Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
-    userId = prefs.getString('userId');
+    seenOnboarding = prefs.getBool('seenOnboarding') ?? false;
     userRole = prefs.getString('userRole');
-    userName = prefs.getString('userName');
-    userEmail = prefs.getString('userEmail');
-    userPhone = prefs.getString('userPhone');
-    userCity = prefs.getString('userCity') ?? 'وہاڑی (Vehari)';
+    userId = prefs.getString('userId') ?? 'user_${DateTime.now().millisecondsSinceEpoch}';
+    userName = prefs.getString('userName') ?? 'Muhammad Irshad';
+    userPhone = prefs.getString('userPhone') ?? '03238829810';
+    userCity = prefs.getString('userCity') ?? 'Vehari';
     walletBalance = prefs.getDouble('walletBalance') ?? 500.0;
-    jazzCashNo = prefs.getString('jazzCashNo') ?? '03238829810';
-    easyPaisaNo = prefs.getString('easyPaisaNo') ?? '03151273810';
+
+    await prefs.setString('userId', userId);
+    _listenToAdminConfig();
+    isLoading = false;
     notifyListeners();
   }
 
-  Future saveUser(String id, String name, String email, String phone, String role, String city) async {
-    final prefs = await SharedPreferences.getInstance();
-    userId = id;
-    userName = name;
-    userEmail = email;
-    userPhone = phone;
-    userRole = role;
-    userCity = city;
-    isVerified = true;
+  void _listenToAdminConfig() {
+    _configSub = _db.collection('app_config').doc('global').snapshots().listen((doc) {
+      if (doc.exists && doc.data() != null) {
+        final d = doc.data()!;
+        bannerText = d['bannerText'] ?? bannerText;
+        jazzCashNo = d['jazzCashNo'] ?? jazzCashNo;
+        easyPaisaNo = d['easyPaisaNo'] ?? easyPaisaNo;
+        bankDetails = d['bankDetails'] ?? bankDetails;
+        notifyListeners();
+      }
+    });
+  }
 
-    await prefs.setString('userId', id);
+  @override
+  void dispose() {
+    _configSub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> completeOnboarding() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('seenOnboarding', true);
+    seenOnboarding = true;
+    notifyListeners();
+  }
+
+  Future<void> login(String role, String name, String phone, String city) async {
+    final prefs = await SharedPreferences.getInstance();
+    userRole = role;
+    userName = name.trim().isEmpty ? 'User' : name.trim();
+    userPhone = phone.trim().isEmpty ? '03000000000' : phone.trim();
+    userCity = city;
+    // Consistent shopId per seller phone so QR codes and chats stay linked
+    if (role == 'seller') {
+      userId = 'shop_${userPhone.replaceAll(RegExp(r'[^0-9]'), '')}';
+    } else if (role == 'rider') {
+      userId = 'rider_${userPhone.replaceAll(RegExp(r'[^0-9]'), '')}';
+    } else {
+      userId = 'cust_${userPhone.replaceAll(RegExp(r'[^0-9]'), '')}';
+    }
     await prefs.setString('userRole', role);
-    await prefs.setString('userName', name);
-    await prefs.setString('userEmail', email);
-    await prefs.setString('userPhone', phone);
+    await prefs.setString('userId', userId);
+    await prefs.setString('userName', userName);
+    await prefs.setString('userPhone', userPhone);
+    await prefs.setString('userCity', userCity);
+    notifyListeners();
+  }
+
+  Future<void> logout() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('userRole');
+    userRole = null;
+    filterShopId = null;
+    notifyListeners();
+  }
+
+  void setCity(String city) async {
+    userCity = city;
+    final prefs = await SharedPreferences.getInstance();
     await prefs.setString('userCity', city);
     notifyListeners();
   }
 
-  void logout() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.clear();
-    userId = null;
-    userRole = null;
-    userName = null;
+  void setShopFilter(String? shopId) {
+    filterShopId = shopId;
     notifyListeners();
   }
 
-  void toggleLike(String dealId) {
-    final deal = deals.firstWhere((d) => d['id'] == dealId);
-    int currentLikes = (deal['likes'] ?? 0) as int;
-    deal['likes'] = currentLikes + 1;
-    notifyListeners();
-  }
-
-  void addComment(String dealId, String user, String commentText) {
-    final deal = deals.firstWhere((d) => d['id'] == dealId);
-    (deal['comments'] as List).add({'user': user, 'text': commentText});
-    notifyListeners();
-  }
-
-  void placeOrder(Map order) {
-    orders.add(order);
-    notifyListeners();
-  }
-
-  void addDeal(Map deal) {
-    deals.insert(0, deal);
-    notifyListeners();
-  }
-
-  void editDeal(String dealId, Map updatedData) {
-    final index = deals.indexWhere((d) => d['id'] == dealId);
-    if (index != -1) {
-      deals[index] = {...deals[index], ...updatedData};
-      notifyListeners();
-    }
-  }
-
-  void deleteDeal(String dealId) {
-    deals.removeWhere((d) => d['id'] == dealId);
-    notifyListeners();
-  }
-
-  void toggleFollow(String shopId, String uid) {
-    if (!followers.containsKey(shopId)) {
-      followers[shopId] = [];
-    }
-    List shopFollowers = followers[shopId] as List;
-    if (shopFollowers.contains(uid)) {
-      shopFollowers.remove(uid);
+  Future<void> saveDeal({
+    String? docId,
+    required String title,
+    required String desc,
+    required int price,
+    required int delivery,
+    required String category,
+    String? imageBase64,
+  }) async {
+    final data = {
+      'title': title,
+      'desc': desc,
+      'price': price,
+      'delivery': delivery,
+      'category': category,
+      'city': userCity,
+      'shopId': userId,
+      'shopName': userName,
+      'shopPhone': userPhone,
+      'imageBase64': imageBase64 ?? '',
+      'updatedAt': FieldValue.serverTimestamp(),
+    };
+    if (docId == null) {
+      data['createdAt'] = FieldValue.serverTimestamp();
+      await _db.collection('deals').add(data);
     } else {
-      shopFollowers.add(uid);
+      await _db.collection('deals').doc(docId).update(data);
     }
+  }
+
+  Future<void> deleteDeal(String docId) async {
+    await _db.collection('deals').doc(docId).delete();
+  }
+
+  Future<void> placeOrder(Map<String, dynamic> deal, String orderType, int qty, double advancePaid) async {
+    final int total = ((deal['price'] ?? 0) as int) * qty + (orderType == 'Home Delivery' ? ((deal['delivery'] ?? 0) as int) : 0);
+    await _db.collection('orders').add({
+      'dealTitle': deal['title'],
+      'shopId': deal['shopId'],
+      'shopName': deal['shopName'],
+      'shopPhone': deal['shopPhone'] ?? '03238829810',
+      'customerId': userId,
+      'customerName': userName,
+      'customerPhone': userPhone,
+      'city': userCity,
+      'orderType': orderType,
+      'qty': qty,
+      'total': total,
+      'advancePaid': advancePaid,
+      'status': 'Preparing',
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  Future<void> updateAdminConfig(String banner, String jc, String ep, String bank) async {
+    await _db.collection('app_config').doc('global').set({
+      'bannerText': banner,
+      'jazzCashNo': jc,
+      'easyPaisaNo': ep,
+      'bankDetails': bank,
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+  }
+
+  Future<void> deductRiderCommission() async {
+    walletBalance = (walletBalance - 15).clamp(0, 99999);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble('walletBalance', walletBalance);
+    notifyListeners();
+  }
+
+  Future<void> submitRiderTopup(String tid, double amount) async {
+    await _db.collection('topups').add({
+      'riderId': userId,
+      'riderName': userName,
+      'tid': tid,
+      'amount': amount,
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+    walletBalance += amount;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble('walletBalance', walletBalance);
     notifyListeners();
   }
 }
 
+// ==================== 1. ONBOARDING ====================
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key});
 
   @override
-  State createState() => _OnboardingScreenState();
+  State<OnboardingScreen> createState() => _OnboardingScreenState();
 }
 
-class _OnboardingScreenState extends State {
-  final PageController _pageController = PageController();
-  int _currentPage = 0;
+class _OnboardingScreenState extends State<OnboardingScreen> {
+  final PageController _ctrl = PageController();
+  int _idx = 0;
 
-  final List _scenes = [
+  final List> _pages = [
     {
-      'title': 'پورا پاکستان، بہترین ذائقے! 🇵🇰',
-      'desc': 'اب پورے پاکستان کے بہترین فوڈ پوائنٹس، گھریلو ہوم شیفس اور مزیدار پکوان ایک ہی جگہ پر تلاش کریں!',
-      'icon': '🍲'
+      'icon': '🍔',
+      'title': 'لائیو فوڈ ڈیلز (Live Marketplace)',
+      'sub': 'اپنے شہر کے ریسٹورنٹس اور فوڈ پوائنٹس کی تازہ ڈیلز براہِ راست دیکھیں اور آرڈر کریں۔',
     },
     {
-      'title': 'ٹیبل بکنگ اور ایونٹ پلاننگ 🎉',
-      'desc': 'گھر بیٹھے فیملی ٹیبل یا اپنی برتھ ڈے پارٹی بک کروائیں، ایڈوانس ادائیگی کریں اور تقریب یادگار بنائیں!',
-      'icon': '🎂'
+      'icon': '🎉',
+      'title': 'پارٹی ہال اور ایونٹ بکنگ',
+      'sub': 'صرف 30% ایڈوانس ادا کر کے برتھ ڈے، فیملی ڈنر اور پارٹی ہال بک کریں۔',
     },
     {
-      'title': 'ڈائریکٹ سودا بازی اور فری ٹرائل! 🤝',
-      'desc': 'آرڈر سے پہلے ڈائریکٹ چیٹ میں مول تول کریں، QR کوڈ سے فالو کریں اور فالتو کٹوتی سے بچیں!',
-      'icon': '💬'
-    }
+      'icon': '💬',
+      'title': 'براہِ راست چیٹ، وائس نوٹ اور QR',
+      'sub': 'دکاندار سے براہِ راست ریٹ طے کریں، وائس میسج بھیجیں یا دکان کا QR کوڈ اسکین کریں۔',
+    },
   ];
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.white,
       body: SafeArea(
         child: Column(
           children: [
-            Align(
-              alignment: Alignment.topRight,
-              child: TextButton(
-                onPressed: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen())),
-                child: const Text('چھوڑیں (Skip)', style: TextStyle(color: Color(0xFFFF6B00), fontSize: 16)),
-              ),
-            ),
             Expanded(
               child: PageView.builder(
-                controller: _pageController,
-                onPageChanged: (idx) => setState(() => _currentPage = idx),
-                itemCount: _scenes.length,
-                itemBuilder: (_, idx) => Padding(
-                  padding: const EdgeInsets.all(24.0),
+                controller: _ctrl,
+                onPageChanged: (v) => setState(() => _idx = v),
+                itemCount: _pages.length,
+                itemBuilder: (_, i) => Padding(
+                  padding: const EdgeInsets.all(32),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Text(_scenes[idx]['icon'].toString(), style: const TextStyle(fontSize: 100)),
-                      const SizedBox(height: 32),
+                      Text(_pages[i]['icon']!, style: const TextStyle(fontSize: 80)),
+                      const SizedBox(height: 24),
                       Text(
-                        _scenes[idx]['title'].toString(),
+                        _pages[i]['title']!,
                         textAlign: TextAlign.center,
-                        style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Color(0xFFFF6B00)),
+                        style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
                       ),
                       const SizedBox(height: 16),
                       Text(
-                        _scenes[idx]['desc'].toString(),
+                        _pages[i]['sub']!,
                         textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 16, color: Colors.grey[700], height: 1.4),
+                        style: TextStyle(fontSize: 16, color: Colors.grey[700]),
                       ),
                     ],
-                  ),
-                ),
-              ),
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: List.generate(
-                _scenes.length,
-                (index) => Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 4),
-                  width: _currentPage == index ? 24 : 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: _currentPage == index ? const Color(0xFFFF6B00) : Colors.grey[300],
-                    borderRadius: BorderRadius.circular(4),
                   ),
                 ),
               ),
             ),
             Padding(
-              padding: const EdgeInsets.all(24.0),
+              padding: const EdgeInsets.all(24),
               child: SizedBox(
                 width: double.infinity,
                 height: 52,
                 child: ElevatedButton(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFFF6B00),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    backgroundColor: const Color(0xFFFF5722),
+                    foregroundColor: Colors.white,
                   ),
                   onPressed: () {
-                    if (_currentPage < _scenes.length - 1) {
-                      _pageController.nextPage(duration: const Duration(milliseconds: 350), curve: Curves.easeIn);
+                    if (_idx < 2) {
+                      _ctrl.nextPage(duration: const Duration(milliseconds: 300), curve: Curves.easeInOut);
                     } else {
-                      Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const LoginScreen()));
+                      context.read<AppState>().completeOnboarding();
                     }
                   },
-                  child: Text(
-                    _currentPage == _scenes.length - 1 ? 'شروع کریں' : 'آگے بڑھیں',
-                    style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
+                  child: Text(_idx < 2 ? 'آگے بڑھیں (Next)' : 'شروع کریں (Get Started)', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                 ),
               ),
-            )
+            ),
           ],
         ),
       ),
@@ -318,1022 +362,1294 @@ class _OnboardingScreenState extends State {
   }
 }
 
+// ==================== 2. LOGIN SCREEN ====================
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
   @override
-  State createState() => _LoginScreenState();
+  State<LoginScreen> createState() => _LoginScreenState();
 }
 
-class _LoginScreenState extends State {
-  final _emailCtrl = TextEditingController();
-  final _passCtrl = TextEditingController();
+class _LoginScreenState extends State<LoginScreen> {
+  String _role = 'customer';
+  String _city = 'Vehari';
   final _nameCtrl = TextEditingController();
   final _phoneCtrl = TextEditingController();
-  String _selectedRole = 'Customer';
-  String _selectedCity = 'وہاڑی (Vehari)';
-  bool _isSignUp = false;
-
-  final List _cities = ['وہاڑی (Vehari)', 'ملتان (Multan)', 'لاہور (Lahore)', 'کراچی (Karachi)', 'اسلام آباد (Islamabad)'];
-
-  void _handleSubmit() async {
-    if (_emailCtrl.text.isEmpty || _passCtrl.text.isEmpty || (_isSignUp && _nameCtrl.text.isEmpty)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('براہِ مہربانی تمام تفصیلات درست درج کریں!'), backgroundColor: Colors.red),
-      );
-      return;
-    }
-
-    final state = Provider.of(context, listen: false) as AppState;
-    String mockId = DateTime.now().millisecondsSinceEpoch.toString();
-
-    await state.saveUser(
-      mockId,
-      _isSignUp ? _nameCtrl.text : _emailCtrl.text.split('@')[0],
-      _emailCtrl.text,
-      _phoneCtrl.text.isEmpty ? '03001234567' : _phoneCtrl.text,
-      _selectedRole,
-      _selectedCity,
-    );
-
-    if (!mounted) return;
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (BuildContext ctx) => AlertDialog(
-        title: const Text('ای میل کی تصدیق 📧', textAlign: TextAlign.right),
-        content: const Text(
-          'ہم نے آپ کے ای میل پر تصدیقی لنک بھیج دیا ہے۔ رجسٹریشن مکمل کرنے کے لیے اس پر کلک کرنا لازمی ہے تاکہ فرضی اکاؤنٹس کو روکا جا سکے۔',
-          textAlign: TextAlign.right,
-          style: TextStyle(height: 1.4),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              if (_selectedRole == 'Customer') {
-                Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const CustomerMainScreen()));
-              } else if (_selectedRole == 'Seller') {
-                Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const SellerDashboardScreen()));
-              } else {
-                Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const RiderDashboardScreen()));
-              }
-            },
-            child: const Text('ٹھیک ہے (آگے بڑھیں)'),
-          )
-        ],
-      ),
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFFFFFDFB),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const SizedBox(height: 16),
-              const Center(child: Text('🍲', style: TextStyle(fontSize: 72))),
-              const Center(
-                child: Text(
-                  'Apna Food Express',
-                  style: TextStyle(fontSize: 30, fontWeight: FontWeight.w800, color: Color(0xFFFF6B00)),
-                ),
-              ),
-              const Center(
-                child: Text(
-                  'پاکستان کا اپنا سوشل فوڈ اور پارٹی مارکیٹ پلیس',
-                  style: TextStyle(fontSize: 14, color: Colors.grey, fontWeight: FontWeight.w500),
-                ),
-              ),
-              const SizedBox(height: 24),
-              Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 8,
-                children: [
-                  ChoiceChip(
-                    label: const Text('کسٹمر (Buyer)'),
-                    selected: _selectedRole == 'Customer',
-                    onSelected: (val) => setState(() => _selectedRole = 'Customer'),
-                  ),
-                  ChoiceChip(
-                    label: const Text('فوڈ پوائنٹ / شیف'),
-                    selected: _selectedRole == 'Seller',
-                    onSelected: (val) => setState(() => _selectedRole = 'Seller'),
-                  ),
-                  ChoiceChip(
-                    label: const Text('ڈیلیوری رائیڈر'),
-                    selected: _selectedRole == 'Rider',
-                    onSelected: (val) => setState(() => _selectedRole = 'Rider'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 24),
-              if (_isSignUp) ...[
-                TextField(
-                  controller: _nameCtrl,
-                  decoration: InputDecoration(
-                    labelText: 'پورا نام (Full Name)',
-                    prefixIcon: const Icon(Icons.person),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: _phoneCtrl,
-                  keyboardType: TextInputType.phone,
-                  decoration: InputDecoration(
-                    labelText: 'موبائل نمبر (03xxxxxxxxx)',
-                    prefixIcon: const Icon(Icons.phone),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                DropdownButtonFormField(
-                  initialValue: _selectedCity,
-                  decoration: InputDecoration(
-                    labelText: 'شہر منتخب کریں (City)',
-                    prefixIcon: const Icon(Icons.location_city),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  items: _cities.map((city) => DropdownMenuItem(value: city.toString(), child: Text(city.toString()))).toList(),
-                  onChanged: (val) {
-                    if (val != null) setState(() => _selectedCity = val.toString());
-                  },
-                ),
-                const SizedBox(height: 16),
-              ],
-              TextField(
-                controller: _emailCtrl,
-                keyboardType: TextInputType.emailAddress,
-                decoration: InputDecoration(
-                  labelText: 'ای میل (Email Address)',
-                  prefixIcon: const Icon(Icons.email),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _passCtrl,
-                obscureText: true,
-                decoration: InputDecoration(
-                  labelText: 'پاس ورڈ (Password)',
-                  prefixIcon: const Icon(Icons.lock),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-              const SizedBox(height: 12),
-              if (!_isSignUp)
-                const Text(
-                  '⚠️ جعلی اکاؤنٹس روکنے کے لیے رجسٹریشن کے بعد ای میل تصدیق لازمی ہے۔',
-                  style: TextStyle(color: Colors.red, fontSize: 12, fontWeight: FontWeight.bold),
-                  textAlign: TextAlign.right,
-                ),
-              const SizedBox(height: 24),
-              SizedBox(
-                height: 52,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFFF6B00),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                  onPressed: _handleSubmit,
-                  child: Text(
-                    _isSignUp ? 'اکاؤنٹ بنائیں (Sign Up)' : 'لاگ ان کریں (Sign In)',
-                    style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(double.infinity, 52),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                onPressed: _handleSubmit,
-                icon: const Icon(Icons.g_mobiledata, size: 32),
-                label: const Text('Google کے ذریعے سائن اِن کریں', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-              ),
-              const SizedBox(height: 24),
-              TextButton(
-                onPressed: () => setState(() => _isSignUp = !_isSignUp),
-                child: Text(
-                  _isSignUp ? 'پہلے سے اکاؤنٹ موجود ہے؟ لاگ ان کریں' : 'نیا اکاؤنٹ بنانا چاہتے ہیں؟ یہاں کلک کریں',
-                  style: const TextStyle(color: Color(0xFFFF6B00)),
-                ),
-              )
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class CustomerMainScreen extends StatefulWidget {
-  const CustomerMainScreen({super.key});
-
-  @override
-  State createState() => _CustomerMainScreenState();
-}
-
-class _CustomerMainScreenState extends State {
-  int _currentIndex = 0;
-
-  final List _screens = [
-    const CustomerHomeScreen(),
-    const PreOrderChatListScreen(),
-    const OrderTrackerScreen(),
-    const AppSettingsScreen(),
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: _screens[_currentIndex],
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _currentIndex,
-        onTap: (idx) => setState(() => _currentIndex = idx),
-        selectedItemColor: const Color(0xFFFF6B00),
-        unselectedItemColor: Colors.grey,
-        type: BottomNavigationBarType.fixed,
-        items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.home), label: 'ہوم VIP'),
-          BottomNavigationBarItem(icon: Icon(Icons.chat), label: 'سودے بازی چیٹ'),
-          BottomNavigationBarItem(icon: Icon(Icons.local_shipping), label: 'ٹریکر'),
-          BottomNavigationBarItem(icon: Icon(Icons.settings), label: 'سیٹنگز'),
-        ],
-      ),
-    );
-  }
-}
-
-class CustomerHomeScreen extends StatelessWidget {
-  const CustomerHomeScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final state = Provider.of(context) as AppState;
     return Scaffold(
       appBar: AppBar(
-        title: Text('${state.userCity} کے کھانے 🇵🇰', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.qr_code_scanner, color: Color(0xFFFF6B00)),
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ScannerScreen())),
-          ),
-          IconButton(
-            icon: const Icon(Icons.support_agent),
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const UserGuideScreen())),
-          ),
-        ],
+        title: const Text('Apna Food Express', style: TextStyle(fontWeight: FontWeight.bold)),
+        centerTitle: true,
       ),
-      body: Column(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(8),
-            color: Colors.amber[100],
-            width: double.infinity,
-            child: Text(
-              state.broadcastBanner,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFC62828), fontSize: 12),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 12),
-            child: SizedBox(
-              height: 40,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                children: [
-                  _categoryChip('🍔 برگر'),
-                  _categoryChip('🍛 بریانی'),
-                  _categoryChip('🌯 شوارما'),
-                  _categoryChip('🍕 پیزا'),
-                  _categoryChip('🥩 کڑاہی'),
-                  _categoryChip('🧁 مٹھائی/چائے'),
-                ],
-              ),
-            ),
-          ),
-          Expanded(
-            child: GridView.builder(
-              padding: const EdgeInsets.all(12),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 2,
-                crossAxisSpacing: 10,
-                mainAxisSpacing: 10,
-                childAspectRatio: 0.62,
-              ),
-              itemCount: state.deals.length,
-              itemBuilder: (context, idx) {
-                final deal = state.deals[idx];
-                return _buildDealVIPCard(context, deal, state);
-              },
-            ),
-          ),
-        ],
-      ),
-      floatingActionButton: FloatingActionButton(
-        backgroundColor: const Color(0xFFFF6B00),
-        child: const Icon(Icons.smart_toy, color: Colors.white),
-        onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AiAssistantScreen())),
-      ),
-    );
-  }
-
-  Widget _categoryChip(String label) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4.0),
-      child: Chip(label: Text(label), backgroundColor: Colors.orange[50]),
-    );
-  }
-
-  Widget _buildDealVIPCard(BuildContext context, Map deal, AppState state) {
-    List shopFollowers = (state.followers[deal['shopId']] ?? []) as List;
-    bool isFollowing = shopFollowers.contains(state.userId);
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Stack(
-            children: [
-              Container(
-                height: 100,
-                color: Colors.orange[100],
-                child: const Center(child: Icon(Icons.fastfood, size: 48, color: Color(0xFFFF6B00))),
-              ),
-              Positioned(
-                top: 4,
-                right: 4,
-                child: CircleAvatar(
-                  radius: 16,
-                  backgroundColor: Colors.white.withValues(alpha: 0.85),
-                  child: IconButton(
-                    padding: EdgeInsets.zero,
-                    icon: Icon(Icons.favorite_border, color: Colors.red[800], size: 18),
-                    onPressed: () => state.toggleLike(deal['id'].toString()),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          Padding(
-            padding: const EdgeInsets.all(8.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(deal['shop'].toString(), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: Colors.deepOrange), maxLines: 1),
-                Text(deal['title'].toString(), style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12), maxLines: 1),
-                const SizedBox(height: 4),
-                Text('بجٹ: Rs. ${deal['price']}', style: const TextStyle(color: Color(0xFFFF6B00), fontWeight: FontWeight.bold)),
-                Text('کرایہ: Rs. ${deal['delivery']} (${deal['range']})', style: const TextStyle(fontSize: 10, color: Colors.grey)),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    TextButton(
-                      style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(50, 30)),
-                      onPressed: () => state.toggleFollow(deal['shopId'].toString(), state.userId ?? 'guest'),
-                      child: Text(isFollowing ? 'فالوڈ' : '+ فالو', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                    ),
-                    IconButton(
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(),
-                      icon: const Icon(Icons.share, color: Colors.green, size: 18),
-                      onPressed: () => Share.share('چیک کریں Apna Food Express پر ${deal['shop']} کی نئی ڈیل: Rs. ${deal['price']}!'),
-                    )
-                  ],
-                ),
-                SizedBox(
-                  width: double.infinity,
-                  height: 32,
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), padding: EdgeInsets.zero),
-                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => BookingDetailsScreen(deal: deal))),
-                    child: const Text('بکنگ / آرڈر', style: TextStyle(color: Colors.white, fontSize: 12)),
-                  ),
-                )
-              ],
-            ),
-          )
-        ],
-      ),
-    );
-  }
-}
-
-class BookingDetailsScreen extends StatefulWidget {
-  final Map deal;
-  const BookingDetailsScreen({super.key, required this.deal});
-
-  @override
-  State createState() => _BookingDetailsScreenState();
-}
-
-class _BookingDetailsScreenState extends State {
-  String _bookingType = 'Home Delivery';
-  int _guests = 1;
-  int _advancePayment = 0;
-  final _dateCtrl = TextEditingController(text: 'کل (Tomorrow) 7:00 PM');
-
-  @override
-  Widget build(BuildContext context) {
-    final currentDeal = (widget as BookingDetailsScreen).deal;
-    int foodPrice = (currentDeal['price'] ?? 0) as int;
-    int delivery = _bookingType == 'Home Delivery' ? ((currentDeal['delivery'] ?? 0) as int) : 0;
-    int eventServiceCharge = _bookingType == 'Party Booking' ? 3000 : 0;
-    int total = (foodPrice * _guests) + delivery + eventServiceCharge;
-
-    if (_bookingType == 'Party Booking') {
-      _advancePayment = (total * 0.3).round();
-    } else {
-      _advancePayment = 0;
-    }
-
-    return Scaffold(
-      appBar: AppBar(title: Text(currentDeal['shop'].toString())),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Container(
-              height: 160,
-              decoration: BoxDecoration(color: Colors.orange[100], borderRadius: BorderRadius.circular(16)),
-              child: const Center(child: Icon(Icons.restaurant_menu, size: 72, color: Color(0xFFFF6B00))),
+            const Center(child: Text('🍲', style: TextStyle(fontSize: 64))),
+            const SizedBox(height: 12),
+            const Text(
+              'لائیو فوڈ مارکیٹ پلیس میں خوش آمدید',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
             ),
-            const SizedBox(height: 16),
-            Text(currentDeal['title'].toString(), style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
-            Text(currentDeal['desc'].toString(), style: TextStyle(color: Colors.grey[700])),
             const SizedBox(height: 24),
-            const Text('بکنگ کا طریقہ منتخب کریں:', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            const Text('اپنا کردار منتخب کریں (Select Role):', style: TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: [
-                ChoiceChip(
-                  label: const Text('ہوم ڈیلیوری'),
-                  selected: _bookingType == 'Home Delivery',
-                  onSelected: (val) => setState(() => _bookingType = 'Home Delivery'),
-                ),
-                ChoiceChip(
-                  label: const Text('ٹیبل بکنگ'),
-                  selected: _bookingType == 'Book Table',
-                  onSelected: (val) => setState(() => _bookingType = 'Book Table'),
-                ),
-                ChoiceChip(
-                  label: const Text('پارٹی ہال'),
-                  selected: _bookingType == 'Party Booking',
-                  onSelected: (val) => setState(() => _bookingType = 'Party Booking'),
-                ),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'customer', label: Text('کسٹمر'), icon: Icon(Icons.person)),
+                ButtonSegment(value: 'seller', label: Text('فوڈ پوائنٹ'), icon: Icon(Icons.store)),
+                ButtonSegment(value: 'rider', label: Text('رائیڈر'), icon: Icon(Icons.delivery_dining)),
               ],
+              selected: {_role},
+              onSelectionChanged: (s) => setState(() => _role = s.first),
+            ),
+            const SizedBox(height: 20),
+            TextField(
+              controller: _nameCtrl,
+              decoration: InputDecoration(
+                labelText: _role == 'seller' ? 'دکان / ریسٹورنٹ کا نام' : 'آپ کا پورا نام',
+                border: const OutlineInputBorder(),
+                prefixIcon: const Icon(Icons.badge),
+              ),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _phoneCtrl,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'موبائل نمبر (مثال: 03001234567)',
+                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.phone),
+              ),
+            ),
+            const SizedBox(height: 14),
+            DropdownButtonFormField<String>(
+              value: _city,
+              decoration: const InputDecoration(
+                labelText: 'شہر منتخب کریں (City)',
+                border: OutlineInputBorder(),
+                prefixIcon: Icon(Icons.location_city),
+              ),
+              items: ['Vehari', 'Multan', 'Lahore', 'Burewala', 'Mailsi', 'All Cities']
+                  .map((c) => DropdownMenuItem(value: c, child: Text(c)))
+                  .toList(),
+              onChanged: (v) => setState(() => _city = v ?? 'Vehari'),
             ),
             const SizedBox(height: 24),
-            if (_bookingType != 'Home Delivery') ...[
-              TextField(
-                controller: _dateCtrl,
-                decoration: const InputDecoration(labelText: 'تاریخ اور وقت (Final Date & Time)', prefixIcon: Icon(Icons.calendar_month)),
+            SizedBox(
+              height: 52,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFFF5722),
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () {
+                  if (_nameCtrl.text.trim().isEmpty || _phoneCtrl.text.trim().isEmpty) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('براہِ کرم نام اور موبائل نمبر درج کریں')),
+                    );
+                    return;
+                  }
+                  context.read<AppState>().login(_role, _nameCtrl.text, _phoneCtrl.text, _city);
+                },
+                child: const Text('لاگ ان کریں (Continue)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
               ),
-              const SizedBox(height: 16),
-            ],
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text('افراد / کوانٹٹی:', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                Row(
-                  children: [
-                    IconButton(onPressed: () { if (_guests > 1) setState(() => _guests--); }, icon: const Icon(Icons.remove_circle_outline)),
-                    Text('$_guests', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                    IconButton(onPressed: () => setState(() => _guests++), icon: const Icon(Icons.add_circle_outline)),
-                  ],
-                ),
-              ],
             ),
-            const Divider(height: 40),
-            _billRow('کھانے کی قیمت', 'Rs. $foodPrice x $_guests'),
-            if (delivery > 0) _billRow('ڈیلیوری چارجز', 'Rs. $delivery'),
-            if (eventServiceCharge > 0) _billRow('سجاوٹ اور سروس ہال چارجز', 'Rs. $eventServiceCharge'),
-            _billRow('کل بل (Grand Total)', 'Rs. $total', isBold: true),
-            if (_advancePayment > 0) ...[
-              const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.all(12),
-                color: Colors.orange[50],
-                child: Column(
-                  children: [
-                    Text(
-                      '🚨 تقریب کو پکا کرنے کے لیے لازمی 30% ایڈوانس درکار ہے: Rs. $_advancePayment',
-                      style: const TextStyle(color: Color(0xFFFF6B00), fontWeight: FontWeight.bold),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'براہِ مہربانی سیلر کو جیز کیش/ایزی پیسہ پر ایڈوانس بھیج کر رسید چیٹ میں شیئر کریں۔',
-                      style: TextStyle(fontSize: 12),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                ),
-              )
-            ],
-            const SizedBox(height: 32),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), minimumSize: const Size(double.infinity, 52)),
-              onPressed: () {
-                final state = Provider.of(context, listen: false) as AppState;
-                state.placeOrder({
-                  'id': DateTime.now().millisecondsSinceEpoch.toString(),
-                  'shop': currentDeal['shop'],
-                  'title': currentDeal['title'],
-                  'guests': _guests,
-                  'total': total,
-                  'type': _bookingType,
-                  'advance': _advancePayment,
-                });
-                Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const PreOrderNegotiationScreen()));
-              },
-              child: const Text('آرڈر / ڈسکس کریں (Chat & Finalize)', style: TextStyle(color: Colors.white, fontSize: 16)),
-            )
           ],
         ),
       ),
     );
   }
+}
 
-  Widget _billRow(String label, String value, {bool isBold = false}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4.0),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label, style: TextStyle(fontSize: 16, fontWeight: isBold ? FontWeight.bold : FontWeight.normal)),
-          Text(value, style: TextStyle(fontSize: 16, fontWeight: isBold ? FontWeight.bold : FontWeight.normal, color: isBold ? const Color(0xFFFF6B00) : Colors.black)),
+// ==================== 3. CUSTOMER MAIN SCREEN ====================
+class CustomerMainScreen extends StatefulWidget {
+  const CustomerMainScreen({super.key});
+
+  @override
+  State<CustomerMainScreen> createState() => _CustomerMainScreenState();
+}
+
+class _CustomerMainScreenState extends State<CustomerMainScreen> {
+  int _tab = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final screens = [
+      const CustomerHomeScreen(),
+      const PreOrderChatListScreen(),
+      const OrderTrackerScreen(),
+      const AiAssistantScreen(),
+    ];
+
+    return Scaffold(
+      body: screens[_tab],
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tab,
+        onDestinationSelected: (i) => setState(() => _tab = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.restaurant_menu), label: 'ڈیلز'),
+          NavigationDestination(icon: Icon(Icons.chat), label: 'لائیو چیٹ'),
+          NavigationDestination(icon: Icon(Icons.receipt_long), label: 'آرڈرز'),
+          NavigationDestination(icon: Icon(Icons.smart_toy), label: 'AI مددگار'),
         ],
       ),
     );
   }
 }
 
-class AiAssistantScreen extends StatefulWidget {
-  const AiAssistantScreen({super.key});
-
-  @override
-  State createState() => _AiAssistantScreenState();
-}
-
-class _AiAssistantScreenState extends State {
-  final List _chatMessages = [
-    "مرحبا! میں ہوں اپنا AI اسسٹنٹ۔ میں آپ کو پورے پاکستان کی بیسٹ آفرز ڈھونڈنے میں مدد کر سکتا ہوں۔",
-    "صارف: مجھے 500 روپے کے اندر کوئی اچھی ڈیل بتائیں؟"
-  ];
-  final _inputCtrl = TextEditingController();
-
-  void _sendQuery() {
-    if (_inputCtrl.text.isEmpty) return;
-    setState(() {
-      _chatMessages.add("صارف: ${_inputCtrl.text}");
-      _chatMessages.add("اپنا AI: آپ کی رینج کے مطابق 'Mian G Biryani' کی فیملی اسپیشل بریانی Rs. 450 کی زبردست ڈیل ہے، جس کی ریٹنگ 4.9 ہے!");
-      _inputCtrl.clear();
-    });
-  }
+// ==================== 4. CUSTOMER HOME (LIVE DEALS STREAM) ====================
+class CustomerHomeScreen extends StatelessWidget {
+  const CustomerHomeScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    Query> query = FirebaseFirestore.instance
+        .collection('deals')
+        .orderBy('createdAt', descending: true);
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Apna AI Assistant 🤖')),
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Apna Food Express', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+            Text('شہر: ${state.userCity}', style: const TextStyle(fontSize: 12, color: Colors.deepOrange)),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'QR کوڈ اسکین کریں',
+            icon: const Icon(Icons.qr_code_scanner, color: Colors.deepOrange),
+            onPressed: () {
+              Navigator.push(context, MaterialPageRoute(builder: (_) => const ScannerScreen()));
+            },
+          ),
+          IconButton(
+            tooltip: 'سیٹنگز / مدد',
+            icon: const Icon(Icons.settings),
+            onPressed: () {
+              Navigator.push(context, MaterialPageRoute(builder: (_) => const AppSettingsScreen()));
+            },
+          ),
+        ],
+      ),
       body: Column(
         children: [
           Container(
-            padding: const EdgeInsets.all(16),
-            color: Colors.orange[50],
-            child: const Row(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            color: Colors.amber[100],
+            child: Text(
+              state.bannerText,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+              textAlign: TextAlign.center,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+            child: Row(
               children: [
-                Icon(Icons.auto_awesome, color: Color(0xFFFF6B00)),
-                SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    'سیلرز یہاں اپنے کھانے کی گیلری سے فوٹو اپ لوڈ کر کے اس میں خودکار VIP چمک (Auto Enhance) لا سکتے ہیں۔',
-                    style: TextStyle(fontSize: 12),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: ['Vehari', 'Multan', 'Lahore', 'Burewala', 'Mailsi', 'All Cities'].map((c) {
+                        final selected = state.userCity == c;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: Text(c),
+                            selected: selected,
+                            onSelected: (_) {
+                              state.setShopFilter(null);
+                              state.setCity(c);
+                            },
+                          ),
+                        );
+                      }).toList(),
+                    ),
                   ),
-                )
+                ),
               ],
             ),
           ),
-          Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.all(16),
-              itemCount: _chatMessages.length,
-              itemBuilder: (context, idx) {
-                String msgText = _chatMessages[idx].toString();
-                bool isUser = msgText.startsWith("صارف");
-                return Align(
-                  alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(vertical: 4),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: isUser ? Colors.orange[100] : Colors.grey[200],
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(msgText),
+          if (state.filterShopId != null)
+            Container(
+              color: Colors.green[50],
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              child: Row(
+                children: [
+                  const Icon(Icons.qr_code, size: 18, color: Colors.green),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text('فلٹر شدہ دکان: ${state.filterShopId}', style: const TextStyle(fontWeight: FontWeight.bold))),
+                  TextButton(
+                    onPressed: () => state.setShopFilter(null),
+                    child: const Text('سب دکھائیں'),
                   ),
+                ],
+              ),
+            ),
+          Expanded(
+            child: StreamBuilder<QuerySnapshot>>(
+              stream: query.snapshots(),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState == ConnectionState.waiting) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError) {
+                  return Center(child: Text('سرور سے رابطہ نہیں ہو سکا: ${snapshot.error}'));
+                }
+                final allDocs = snapshot.data?.docs ?? [];
+                final filteredDocs = allDocs.where((doc) {
+                  final d = doc.data();
+                  if (state.filterShopId != null && state.filterShopId!.isNotEmpty) {
+                    return d['shopId'] == state.filterShopId;
+                  }
+                  if (state.userCity != 'All Cities') {
+                    return (d['city'] ?? 'Vehari') == state.userCity;
+                  }
+                  return true;
+                }).toList();
+
+                if (filteredDocs.isEmpty) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Text('🍽️', style: TextStyle(fontSize: 54)),
+                          const SizedBox(height: 12),
+                          Text(
+                            '${state.userCity} میں ابھی کوئی لائیو ڈیل پوسٹ نہیں ہوئی۔\nAll Cities منتخب کریں یا فوڈ پوائنٹ بن کر پہلی ڈیل پوسٹ کریں!',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: Colors.grey[700], fontSize: 15),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }
+
+                return ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: filteredDocs.length,
+                  itemBuilder: (context, i) {
+                    final doc = filteredDocs[i];
+                    final d = doc.data();
+                    return _buildLiveDealCard(context, doc.id, d);
+                  },
                 );
               },
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.all(12.0),
-            child: Row(
-              children: [
-                IconButton(
-                  icon: const Icon(Icons.add_photo_alternate, color: Color(0xFFFF6B00)),
-                  onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('✨ تصویر منتخب ہوئی۔ AI نے VIP Glow اور پرائس کارڈ Rs. 450 لگا دیا ہے!')),
-                    );
-                  },
-                ),
-                Expanded(
-                  child: TextField(
-                    controller: _inputCtrl,
-                    decoration: const InputDecoration(
-                      hintText: 'بجٹ، ڈش یا بکنگ کے بارے میں پوچھیں...',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-                IconButton(onPressed: _sendQuery, icon: const Icon(Icons.send, color: Color(0xFFFF6B00))),
-              ],
-            ),
-          )
         ],
+      ),
+    );
+  }
+
+  Widget _buildLiveDealCard(BuildContext context, String docId, Map<String, dynamic> d) {
+    final String imgB64 = (d['imageBase64'] ?? '').toString();
+    Uint8List? imageBytes;
+    if (imgB64.isNotEmpty) {
+      try {
+        imageBytes = base64Decode(imgB64);
+      } catch (_) {}
+    }
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 14),
+      clipBehavior: Clip.antiAlias,
+      elevation: 3,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: InkWell(
+        onTap: () {
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => BookingDetailsScreen(dealId: docId, deal: d)),
+          );
+        },
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (imageBytes != null)
+              Image.memory(imageBytes, height: 185, width: double.infinity, fit: BoxFit.cover)
+            else
+              Container(
+                height: 130,
+                width: double.infinity,
+                color: Colors.deepOrange[50],
+                child: const Center(child: Text('🍔🍕', style: TextStyle(fontSize: 48))),
+              ),
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          d['title'] ?? 'Special Deal',
+                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.green[700],
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          'Rs. ${d['price']}',
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(d['desc'] ?? '', style: TextStyle(color: Colors.grey[700])),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      const Icon(Icons.store, size: 16, color: Colors.deepOrange),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          '${d['shopName'] ?? 'Food Point'} (${d['city'] ?? ''})',
+                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                        ),
+                      ),
+                      Text(
+                        'ڈیلیوری: Rs. ${d['delivery'] ?? 0}',
+                        style: TextStyle(fontSize: 12, color: Colors.grey[600]),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
+// ==================== 5. BOOKING & NEGOTIATION TRIGGER ====================
+class BookingDetailsScreen extends StatefulWidget {
+  final String dealId;
+  final Map<String, dynamic> deal;
+
+  const BookingDetailsScreen({super.key, required this.dealId, required this.deal});
+
+  @override
+  State<BookingDetailsScreen> createState() => _BookingDetailsScreenState();
+}
+
+class _BookingDetailsScreenState extends State<BookingDetailsScreen> {
+  String _orderType = 'Home Delivery';
+  int _qty = 1;
+  bool _submitting = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final int price = (widget.deal['price'] ?? 0) as int;
+    final int delivery = _orderType == 'Home Delivery' ? ((widget.deal['delivery'] ?? 0) as int) : 0;
+    final int total = (price * _qty) + delivery;
+    final double advance = _orderType == 'Party Booking' ? (total * 0.30) : 0.0;
+
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.deal['title'] ?? 'ڈیل کی تفصیل')),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Card(
+              color: Colors.orange[50],
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(widget.deal['title'] ?? '', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 6),
+                    Text('فوڈ پوائنٹ: ${widget.deal['shopName'] ?? ''}'),
+                    Text('فی ڈیل قیمت: Rs. $price'),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            const Text('آرڈر کی قسم منتخب کریں:', style: TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'Home Delivery', label: Text('ہوم ڈیلیوری')),
+                ButtonSegment(value: 'Table Booking', label: Text('ٹیبل بکنگ')),
+                ButtonSegment(value: 'Party Booking', label: Text('پارٹی ہال')),
+              ],
+              selected: {_orderType},
+              onSelectionChanged: (s) => setState(() => _orderType = s.first),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('تعداد (Quantity):', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                Row(
+                  children: [
+                    IconButton(
+                      onPressed: _qty > 1 ? () => setState(() => _qty--) : null,
+                      icon: const Icon(Icons.remove_circle_outline),
+                    ),
+                    Text('$_qty', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    IconButton(
+                      onPressed: () => setState(() => _qty++),
+                      icon: const Icon(Icons.add_circle_outline),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const Divider(height: 28),
+            Text('کل بل (Total Bill): Rs. $total', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            if (_orderType == 'Party Booking') ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(color: Colors.amber[100], borderRadius: BorderRadius.circular(10)),
+                child: Text(
+                  'پارٹی ہال بکنگ کے لیے 30% ایڈوانس: Rs. ${advance.toStringAsFixed(0)}\nایڈوانس نمبر: JazzCash ${state.jazzCashNo} / EasyPaisa ${state.easyPaisaNo}',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+            const SizedBox(height: 20),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.chat_bubble_outline),
+              label: const Text('دکاندار سے لائیو چیٹ / ریٹ طے کریں (Live Chat & Voice)'),
+              style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),
+              onPressed: () {
+                final shopId = (widget.deal['shopId'] ?? 'shop_default').toString();
+                final chatRoomId = '${state.userId}_$shopId';
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => PreOrderNegotiationScreen(
+                      chatRoomId: chatRoomId,
+                      otherUserId: shopId,
+                      otherUserName: (widget.deal['shopName'] ?? 'Food Point').toString(),
+                      otherUserPhone: (widget.deal['shopPhone'] ?? state.jazzCashNo).toString(),
+                      dealTitle: (widget.deal['title'] ?? '').toString(),
+                    ),
+                  ),
+                );
+              },
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 52,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFFF5722),
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: _submitting
+                    ? null
+                    : () async {
+                        setState(() => _submitting = true);
+                        await state.placeOrder(widget.deal, _orderType, _qty, advance);
+                        if (!mounted) return;
+                        setState(() => _submitting = false);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('✅ آپ کا آرڈر لائیو سرور پر بھیج دیا گیا ہے!')),
+                        );
+                        Navigator.pop(context);
+                      },
+                child: Text(_submitting ? 'بھیجا جا رہا ہے...' : 'آرڈر کنفرم کریں (Confirm Order)', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ==================== 6. LIVE CHAT LIST (FOR BOTH CUSTOMER & SELLER) ====================
 class PreOrderChatListScreen extends StatelessWidget {
   const PreOrderChatListScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
     return Scaffold(
-      appBar: AppBar(title: const Text('سودے بازی (Negotiations)')),
-      body: ListView(
+      appBar: AppBar(title: const Text('لائیو چیٹ ان باکس (Live Chats)')),
+      body: StreamBuilder<QuerySnapshot>>(
+        stream: FirebaseFirestore.instance
+            .collection('chats')
+            .where('participants', arrayContains: state.userId)
+            .snapshots(),
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final docs = snapshot.data?.docs ?? [];
+          if (docs.isEmpty) {
+            return const Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Text(
+                  'ابھی کوئی لائیو چیٹ شروع نہیں ہوئی۔\nکسی بھی ڈیل میں جا کر "دکاندار سے لائیو چیٹ" دبائیں۔',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 15, color: Colors.grey),
+                ),
+              ),
+            );
+          }
+
+          return ListView.separated(
+            itemCount: docs.length,
+            separatorBuilder: (_, __) => const Divider(height: 1),
+            itemBuilder: (context, i) {
+              final doc = docs[i];
+              final d = doc.data();
+              final bool isCustomer = state.userRole == 'customer';
+              final String title = isCustomer
+                  ? (d['shopName'] ?? 'Food Point')
+                  : (d['customerName'] ?? 'Customer');
+              final String phone = isCustomer
+                  ? (d['shopPhone'] ?? state.jazzCashNo)
+                  : (d['customerPhone'] ?? '');
+
+              return ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: Colors.deepOrange,
+                  child: Text(title.isNotEmpty ? title[0].toUpperCase() : 'U', style: const TextStyle(color: Colors.white)),
+                ),
+                title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text(d['lastMessage'] ?? 'نئی گفتگو', maxLines: 1, overflow: TextOverflow.ellipsis),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => PreOrderNegotiationScreen(
+                        chatRoomId: doc.id,
+                        otherUserId: isCustomer ? (d['shopId'] ?? '') : (d['customerId'] ?? ''),
+                        otherUserName: title,
+                        otherUserPhone: phone,
+                        dealTitle: d['dealTitle'] ?? '',
+                      ),
+                    ),
+                  );
+                },
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ==================== 7. REAL-TIME CHAT + TICKS + VOICE + CALL ====================
+class PreOrderNegotiationScreen extends StatefulWidget {
+  final String chatRoomId;
+  final String otherUserId;
+  final String otherUserName;
+  final String otherUserPhone;
+  final String dealTitle;
+
+  const PreOrderNegotiationScreen({
+    super.key,
+    required this.chatRoomId,
+    required this.otherUserId,
+    required this.otherUserName,
+    required this.otherUserPhone,
+    required this.dealTitle,
+  });
+
+  @override
+  State<PreOrderNegotiationScreen> createState() => _PreOrderNegotiationScreenState();
+}
+
+class _PreOrderNegotiationScreenState extends State<PreOrderNegotiationScreen> {
+  final TextEditingController _msgCtrl = TextEditingController();
+  final AudioRecorder _recorder = AudioRecorder();
+  final AudioPlayer _player = AudioPlayer();
+  bool _isRecording = false;
+  String? _playingMsgId;
+
+  @override
+  void initState() {
+    super.initState();
+    _initChatRoom();
+  }
+
+  Future<void> _initChatRoom() async {
+    final state = context.read<AppState>();
+    final roomRef = FirebaseFirestore.instance.collection('chats').doc(widget.chatRoomId);
+    final snap = await roomRef.get();
+    if (!snap.exists) {
+      await roomRef.set({
+        'participants': [state.userId, widget.otherUserId],
+        'customerId': state.userRole == 'customer' ? state.userId : widget.otherUserId,
+        'customerName': state.userRole == 'customer' ? state.userName : widget.otherUserName,
+        'customerPhone': state.userRole == 'customer' ? state.userPhone : widget.otherUserPhone,
+        'shopId': state.userRole == 'seller' ? state.userId : widget.otherUserId,
+        'shopName': state.userRole == 'seller' ? state.userName : widget.otherUserName,
+        'shopPhone': state.userRole == 'seller' ? state.userPhone : widget.otherUserPhone,
+        'dealTitle': widget.dealTitle,
+        'lastMessage': 'گفتگو شروع ہوئی',
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    }
+  }
+
+  Future<void> _sendTextMessage() async {
+    final text = _msgCtrl.text.trim();
+    if (text.isEmpty) return;
+    _msgCtrl.clear();
+    final state = context.read<AppState>();
+    final roomRef = FirebaseFirestore.instance.collection('chats').doc(widget.chatRoomId);
+
+    await roomRef.collection('messages').add({
+      'senderId': state.userId,
+      'senderName': state.userName,
+      'type': 'text',
+      'text': text,
+      'status': 'delivered', // Single tick on send, double tick when synced to server
+      'isRead': false,       // Turns blue double-tick when receiver opens chat
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+
+    await roomRef.set({
+      'lastMessage': text,
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+  }
+
+  Future<void> _toggleVoiceRecording() async {
+    final state = context.read<AppState>();
+    if (!_isRecording) {
+      if (await _recorder.hasPermission()) {
+        final dir = await getTemporaryDirectory();
+        final path = '${dir.path}/voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+        await _recorder.start(const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 32000), path: path);
+        setState(() => _isRecording = true);
+      } else {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('مائیکروفون کی اجازت درکار ہے')),
+        );
+      }
+    } else {
+      final path = await _recorder.stop();
+      setState(() => _isRecording = false);
+      if (path != null) {
+        final bytes = await File(path).readAsBytes();
+        final b64Audio = base64Encode(bytes);
+        final roomRef = FirebaseFirestore.instance.collection('chats').doc(widget.chatRoomId);
+
+        await roomRef.collection('messages').add({
+          'senderId': state.userId,
+          'senderName': state.userName,
+          'type': 'voice',
+          'audioBase64': b64Audio,
+          'status': 'delivered',
+          'isRead': false,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+
+        await roomRef.set({
+          'lastMessage': '🎤 وائس میسج (Voice Note)',
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+      }
+    }
+  }
+
+  Future<void> _playVoice(String msgId, String b64) async {
+    try {
+      if (_playingMsgId == msgId) {
+        await _player.stop();
+        setState(() => _playingMsgId = null);
+        return;
+      }
+      final bytes = base64Decode(b64);
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/play_$msgId.m4a');
+      await file.writeAsBytes(bytes);
+      setState(() => _playingMsgId = msgId);
+      await _player.play(DeviceFileSource(file.path));
+      _player.onPlayerComplete.listen((_) {
+        if (mounted) setState(() => _playingMsgId = null);
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('آڈیو چلانے میں خرابی: $e')));
+    }
+  }
+
+  Future<void> _makeDirectCall() async {
+    final uri = Uri.parse('tel:${widget.otherUserPhone}');
+    if (await canLaunchUrl(uri)) {
+      await launchUrl(uri);
+    }
+  }
+
+  @override
+  void dispose() {
+    _msgCtrl.dispose();
+    _recorder.dispose();
+    _player.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final messagesRef = FirebaseFirestore.instance
+        .collection('chats')
+        .doc(widget.chatRoomId)
+        .collection('messages')
+        .orderBy('createdAt', descending: false);
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.otherUserName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            Text(
+              widget.dealTitle.isNotEmpty ? widget.dealTitle : 'آن لائن چیٹ',
+              style: const TextStyle(fontSize: 11, color: Colors.green),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'براہِ راست کال کریں',
+            icon: const Icon(Icons.call, color: Colors.green),
+            onPressed: _makeDirectCall,
+          ),
+        ],
+      ),
+      body: Column(
         children: [
-          ListTile(
-            leading: const CircleAvatar(backgroundColor: Color(0xFFFF6B00), child: Text('🍕')),
-            title: const Text('Vehari Burger Lab'),
-            subtitle: const Text('سودے بازی: ٹھیک ہے Rs. 600 میں ڈیل فائنل!'),
-            trailing: const Column(
-              mainAxisAlignment: MainAxisAlignment.center,
+          Expanded(
+            child: StreamBuilder<QuerySnapshot>>(
+              stream: messagesRef.snapshots(),
+              builder: (context, snapshot) {
+                if (!snapshot.hasData) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                final docs = snapshot.data!.docs;
+
+                // Mark incoming unread messages as Read (Blue Double Tick)
+                for (final doc in docs) {
+                  final data = doc.data();
+                  if (data['senderId'] != state.userId && data['isRead'] == false) {
+                    doc.reference.update({'isRead': true, 'status': 'read'});
+                  }
+                }
+
+                if (docs.isEmpty) {
+                  return const Center(
+                    child: Text('سلام لکھیں یا مائیک دبا کر وائس میسج بھیجیں!'),
+                  );
+                }
+
+                return ListView.builder(
+                  padding: const EdgeInsets.all(12),
+                  itemCount: docs.length,
+                  itemBuilder: (context, i) {
+                    final doc = docs[i];
+                    final m = doc.data();
+                    final bool isMe = m['senderId'] == state.userId;
+                    final bool isPending = doc.metadata.hasPendingWrites;
+                    final bool isRead = m['isRead'] == true;
+
+                    return Align(
+                      alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(vertical: 4),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
+                        decoration: BoxDecoration(
+                          color: isMe ? const Color(0xFFFFE0B2) : Colors.grey[200],
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            if (m['type'] == 'voice')
+                              InkWell(
+                                onTap: () => _playVoice(doc.id, m['audioBase64'] ?? ''),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      _playingMsgId == doc.id ? Icons.stop_circle : Icons.play_circle_fill,
+                                      color: Colors.deepOrange,
+                                      size: 30,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    const Text('وائس پیغام سنیں', style: TextStyle(fontWeight: FontWeight.bold)),
+                                  ],
+                                ),
+                              )
+                            else
+                              Text(m['text'] ?? '', style: const TextStyle(fontSize: 15)),
+                            const SizedBox(height: 4),
+                            if (isMe)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    isRead ? 'پڑھ لیا' : (isPending ? 'بھیجا جا رہا ہے' : 'ڈیلیور'),
+                                    style: TextStyle(fontSize: 10, color: Colors.grey[700]),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Icon(
+                                    isPending ? Icons.done : Icons.done_all,
+                                    size: 16,
+                                    color: isRead ? Colors.blue : Colors.grey[600],
+                                  ),
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            color: Colors.white,
+            child: Row(
               children: [
-                Text('10:02 AM', style: TextStyle(fontSize: 10)),
-                Icon(Icons.done_all, color: Colors.blue, size: 16),
+                GestureDetector(
+                  onTap: _toggleVoiceRecording,
+                  child: CircleAvatar(
+                    backgroundColor: _isRecording ? Colors.red : Colors.deepOrange[100],
+                    child: Icon(
+                      _isRecording ? Icons.stop : Icons.mic,
+                      color: _isRecording ? Colors.white : Colors.deepOrange,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: _msgCtrl,
+                    decoration: InputDecoration(
+                      hintText: _isRecording ? 'ریکارڈنگ جاری ہے... روکنے کے لیے دبائیں' : 'پیغام لکھیں...',
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(24)),
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                CircleAvatar(
+                  backgroundColor: const Color(0xFFFF5722),
+                  child: IconButton(
+                    icon: const Icon(Icons.send, color: Colors.white),
+                    onPressed: _sendTextMessage,
+                  ),
+                ),
               ],
             ),
-            onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const PreOrderNegotiationScreen())),
-          )
+          ),
         ],
       ),
     );
   }
 }
 
-class PreOrderNegotiationScreen extends StatefulWidget {
-  const PreOrderNegotiationScreen({super.key});
+// ==================== 8. REAL CAMERA QR SCANNER ====================
+class ScannerScreen extends StatefulWidget {
+  const ScannerScreen({super.key});
 
   @override
-  State createState() => _PreOrderNegotiationScreenState();
+  State<ScannerScreen> createState() => _ScannerScreenState();
 }
 
-class _PreOrderNegotiationScreenState extends State {
-  final List _messages = [
-    {'sender': 'customer', 'text': 'سلام! کیا آپ اس ویک اینڈ ڈیل پر کچھ رعایت دے سکتے ہیں؟ ہم 3 فیملیز آ رہے ہیں۔', 'time': '09:42 AM', 'status': 'seen'},
-    {'sender': 'seller', 'text': 'وعلیکم السلام! آرڈر بڑا ہے اس لیے ہم آپ کو 1500 روپے کی جگہ 1300 روپے میں فری ڈیلیوری دے دیں گے۔', 'time': '09:45 AM', 'status': 'seen'},
-  ];
-  final _msgCtrl = TextEditingController();
+class _ScannerScreenState extends State<ScannerScreen> {
+  bool _scanned = false;
 
-  void _sendMsg() {
-    if (_msgCtrl.text.isEmpty) return;
-    setState(() {
-      _messages.add({
-        'sender': 'customer',
-        'text': _msgCtrl.text,
-        'time': '10:10 AM',
-        'status': 'sent',
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('دکان کا QR کوڈ اسکین کریں')),
+      body: MobileScanner(
+        onDetect: (capture) {
+          if (_scanned) return;
+          for (final barcode in capture.barcodes) {
+            final raw = barcode.rawValue ?? '';
+            if (raw.isNotEmpty) {
+              _scanned = true;
+              final shopId = raw.replaceFirst('apnafoodexpress://shop/', '');
+              context.read<AppState>().setShopFilter(shopId);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('✅ دکان مل گئی: $shopId')),
+              );
+              Navigator.pop(context);
+              break;
+            }
+          }
+        },
+      ),
+    );
+  }
+}
+
+// ==================== 9. LIVE ORDER TRACKER ====================
+class OrderTrackerScreen extends StatelessWidget {
+  const OrderTrackerScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    return Scaffold(
+      appBar: AppBar(title: const Text('میرے لائیو آرڈرز (My Orders)')),
+      body: StreamBuilder<QuerySnapshot>>(
+        stream: FirebaseFirestore.instance
+            .collection('orders')
+            .where('customerId', isEqualTo: state.userId)
+            .snapshots(),
+        builder: (context, snapshot) {
+          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+          final docs = snapshot.data!.docs;
+          if (docs.isEmpty) {
+            return const Center(child: Text('ابھی تک کوئی آرڈر نہیں لگایا گیا۔'));
+          }
+          return ListView.builder(
+            padding: const EdgeInsets.all(12),
+            itemCount: docs.length,
+            itemBuilder: (_, i) {
+              final o = docs[i].data();
+              return Card(
+                child: ListTile(
+                  leading: const CircleAvatar(backgroundColor: Colors.deepOrange, child: Icon(Icons.fastfood, color: Colors.white)),
+                  title: Text('${o['dealTitle']} (x${o['qty']})', style: const TextStyle(fontWeight: FontWeight.bold)),
+                  subtitle: Text('${o['shopName']} • ${o['orderType']}\nکل بل: Rs. ${o['total']}'),
+                  trailing: Chip(label: Text(o['status'] ?? 'Preparing')),
+                ),
+              );
+            },
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ==================== 10. AI ASSISTANT ====================
+class AiAssistantScreen extends StatelessWidget {
+  const AiAssistantScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('AI فوڈ اسسٹنٹ (500 روپے بجٹ)')),
+      body: StreamBuilder<QuerySnapshot>>(
+        stream: FirebaseFirestore.instance
+            .collection('deals')
+            .where('price', isLessThanOrEqualTo: 500)
+            .snapshots(),
+        builder: (context, snapshot) {
+          final docs = snapshot.data?.docs ?? [];
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              Card(
+                color: Colors.orange[50],
+                child: const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text(
+                    '🤖 السلام علیکم! میں نے آپ کے لیے 500 روپے یا اس سے کم قیمت والی تمام لائیو ڈیلز تلاش کر لی ہیں:',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              if (docs.isEmpty)
+                const Text('اس وقت 500 روپے سے کم کوئی لائیو ڈیل موجود نہیں۔')
+              else
+                ...docs.map((doc) {
+                  final d = doc.data();
+                  return Card(
+                    child: ListTile(
+                      title: Text(d['title'] ?? ''),
+                      subtitle: Text('${d['shopName']} (${d['city']})'),
+                      trailing: Text('Rs. ${d['price']}', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
+                      onTap: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => BookingDetailsScreen(dealId: doc.id, deal: d)),
+                        );
+                      },
+                    ),
+                  );
+                }),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ==================== 11. SELLER DASHBOARD (GALLERY + LIVE POSTS + EDIT + INBOX) ====================
+class SellerDashboardScreen extends StatefulWidget {
+  const SellerDashboardScreen({super.key});
+
+  @override
+  State<SellerDashboardScreen> createState() => _SellerDashboardScreenState();
+}
+
+class _SellerDashboardScreenState extends State<SellerDashboardScreen> {
+  final _titleCtrl = TextEditingController();
+  final _descCtrl = TextEditingController();
+  final _priceCtrl = TextEditingController();
+  final _deliveryCtrl = TextEditingController(text: '50');
+  String? _selectedImageBase64;
+  String? _editingDocId;
+  bool _saving = false;
+
+  Future<void> _pickGalleryImage() async {
+    final picker = ImagePicker();
+    final XFile? file = await picker.pickImage(
+      source: ImageSource.gallery,
+      maxWidth: 700,
+      maxHeight: 700,
+      imageQuality: 55,
+    );
+    if (file != null) {
+      final bytes = await file.readAsBytes();
+      setState(() {
+        _selectedImageBase64 = base64Encode(bytes);
       });
-      _msgCtrl.clear();
+    }
+  }
+
+  void _startEdit(String docId, Map<String, dynamic> d) {
+    setState(() {
+      _editingDocId = docId;
+      _titleCtrl.text = (d['title'] ?? '').toString();
+      _descCtrl.text = (d['desc'] ?? '').toString();
+      _priceCtrl.text = (d['price'] ?? '').toString();
+      _deliveryCtrl.text = (d['delivery'] ?? '50').toString();
+      _selectedImageBase64 = (d['imageBase64'] ?? '').toString().isEmpty ? null : d['imageBase64'];
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
     return Scaffold(
       appBar: AppBar(
-        title: const Text('سودے بازی چیٹ 🤝'),
+        title: Text('سیلر پورٹل: ${state.userName}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
         actions: [
           IconButton(
-            icon: const Icon(Icons.phone_in_talk, color: Colors.green),
+            tooltip: 'کسٹمر چیٹ ان باکس',
+            icon: const Icon(Icons.chat, color: Colors.deepOrange),
             onPressed: () {
-              showDialog(
-                context: context,
-                builder: (_) => AlertDialog(
-                  title: const Text('محفوظ ان-ایپ آڈیو کال 📞', textAlign: TextAlign.center),
-                  content: const Text('اسپیشل ماسکڈ سسٹم کے تحت آپ کا نمبر دکاندار سے پوشیدہ رکھ کر انٹرنیٹ کے ذریعے ایپ کال ملائی جا رہی ہے۔'),
-                  actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('کال ختم کریں'))],
-                ),
-              );
+              Navigator.push(context, MaterialPageRoute(builder: (_) => const PreOrderChatListScreen()));
             },
-          )
+          ),
+          IconButton(
+            tooltip: 'دکان کا QR پوسٹر',
+            icon: const Icon(Icons.qr_code),
+            onPressed: () {
+              Navigator.push(context, MaterialPageRoute(builder: (_) => const ShopQrPosterScreen()));
+            },
+          ),
         ],
       ),
-      body: Column(
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 16),
-            color: Colors.amber[50],
-            child: const Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('متوقع بجٹ: Rs. 1,250', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                Chip(label: Text('سودے بازی جاری', style: TextStyle(fontSize: 10)), backgroundColor: Colors.amber),
-              ],
-            ),
-          ),
-          Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.all(16),
-              itemCount: _messages.length,
-              itemBuilder: (context, idx) {
-                final msg = _messages[idx];
-                bool isMe = msg['sender'] == 'customer';
-                return Align(
-                  alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(vertical: 4),
-                    padding: const EdgeInsets.all(12),
-                    constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
-                    decoration: BoxDecoration(
-                      color: isMe ? const Color(0xFFE2F5ED) : Colors.grey[200],
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Text(msg['text'].toString(), style: const TextStyle(fontSize: 14)),
-                        const SizedBox(height: 4),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(msg['time'].toString(), style: const TextStyle(fontSize: 9, color: Colors.grey)),
-                            if (isMe) ...[
-                              const SizedBox(width: 4),
-                              Icon(
-                                msg['status'] == 'seen' ? Icons.done_all : Icons.done,
-                                size: 12,
-                                color: msg['status'] == 'seen' ? Colors.blue : Colors.grey,
-                              )
-                            ]
-                          ],
-                        )
-                      ],
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-          Card(
-            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            color: Colors.green[50],
-            child: Padding(
-              padding: const EdgeInsets.all(12.0),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('خاص رعایتی آفر! 🎁', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
-                        Text('کھانا: Family Feast • قیمت: Rs. 1,250', style: TextStyle(fontSize: 12)),
-                      ],
-                    ),
-                  ),
-                  ElevatedButton(
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('آفر قبول کر لی گئی ہے! آرڈر اب ایکٹیو ہے۔')));
-                    },
-                    style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
-                    child: const Text('آفر قبول کریں', style: TextStyle(color: Colors.white, fontSize: 12)),
-                  )
-                ],
-              ),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.all(12.0),
-            child: Row(
-              children: [
-                IconButton(
-                  icon: const Icon(Icons.mic, color: Color(0xFFFF6B00)),
-                  onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('🎤 وائس ریکارڈ ہو رہی ہے (ان-ایپ وائس نوٹ)')));
-                  },
-                ),
-                Expanded(
-                  child: TextField(
-                    controller: _msgCtrl,
-                    decoration: const InputDecoration(
-                      hintText: 'ریٹ طے کروائیں یا میسج کریں...',
-                      border: OutlineInputBorder(borderRadius: BorderRadius.all(Radius.circular(24))),
-                    ),
-                  ),
-                ),
-                IconButton(onPressed: _sendMsg, icon: const Icon(Icons.send, color: Color(0xFFFF6B00))),
-              ],
-            ),
-          )
-        ],
-      ),
-    );
-  }
-}
-
-class RiderDashboardScreen extends StatefulWidget {
-  const RiderDashboardScreen({super.key});
-
-  @override
-  State createState() => _RiderDashboardScreenState();
-}
-
-class _RiderDashboardScreenState extends State {
-  final _tidCtrl = TextEditingController();
-  bool _dutyStatus = true;
-
-  @override
-  Widget build(BuildContext context) {
-    final state = Provider.of(context) as AppState;
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('رائیڈر پورٹل 🛵', style: TextStyle(fontWeight: FontWeight.bold)),
-        actions: [
-          Switch(
-            value: _dutyStatus,
-            activeTrackColor: Colors.green,
-            onChanged: (val) => setState(() => _dutyStatus = val),
-          )
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(24),
-        children: [
-          Card(
-            color: const Color(0xFFFF6B00),
-            child: Padding(
-              padding: const EdgeInsets.all(24.0),
-              child: Column(
-                children: [
-                  const Text('والٹ بیلنس (Rider Balance)', style: TextStyle(color: Colors.white, fontSize: 16)),
-                  const SizedBox(height: 8),
-                  Text('Rs. ${state.walletBalance}', style: const TextStyle(color: Colors.white, fontSize: 36, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 8),
-                  const Text('ہر ڈیلیوری پر آپ کا فکس کمیشن: Rs. 15', style: TextStyle(color: Colors.white70, fontSize: 13)),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 24),
-          const Text('والٹ بیلنس ریچارج کریں:', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 12),
-          Text('جیز کیش: ${state.jazzCashNo} (${state.jazzCashTitle})\nایزی پیسہ: ${state.easyPaisaNo} (${state.easyPaisaTitle})', style: const TextStyle(fontWeight: FontWeight.w500, height: 1.4)),
-          const SizedBox(height: 8),
-          const Text('رقم بھیج کر فائنل ٹرانزیکشن آئی ڈی (TID) یہاں درج کریں:', style: TextStyle(fontSize: 12, color: Colors.grey)),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _tidCtrl,
-                  decoration: const InputDecoration(labelText: 'TID / TRX ID', border: OutlineInputBorder()),
-                ),
-              ),
-              const SizedBox(width: 8),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), minimumSize: const Size(80, 56)),
-                onPressed: () {
-                  if (_tidCtrl.text.isEmpty) return;
-                  showDialog(
-                    context: context,
-                    builder: (_) => AlertDialog(
-                      title: const Text('درخواست موصول 📲'),
-                      content: const Text('آپ کی ٹرانزیکشن آئی ڈی ہمارے آٹو پائلٹ ایڈمن سسٹم 7860 پر تصدیق کے لیے بھیج دی گئی ہے۔'),
-                      actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('ٹھیک ہے'))],
-                    ),
-                  );
-                  _tidCtrl.clear();
-                },
-                child: const Text('درج کریں', style: TextStyle(color: Colors.white)),
-              )
-            ],
-          ),
-          const Divider(height: 48),
-          const Text('فعال آرڈر (Active Delivery Jobs):', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 12),
-          if (_dutyStatus)
-            _buildActiveJobCard(context)
-          else
-            const Center(
-              child: Padding(
-                padding: EdgeInsets.all(24.0),
-                child: Text('آپ آف ڈیوٹی ہیں۔ آرڈرز موصول کرنے کے لیے اوپر والا سوئچ آن کریں۔'),
-              ),
-            ),
-          const SizedBox(height: 24),
-          ElevatedButton(
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AppSettingsScreen())),
-            child: const Text('سیٹنگز اور اکاؤنٹ حذف کریں (Settings)'),
-          )
-        ],
-      ),
-    );
-  }
-
-  Widget _buildActiveJobCard(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16.0),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text('آرڈر #AF-4092', style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFFF6B00))),
-                Chip(label: Text('تیار ہے'), backgroundColor: Colors.orangeAccent),
-              ],
-            ),
-            const SizedBox(height: 8),
-            const Row(
-              children: [
-                Icon(Icons.store, color: Colors.amber),
-                SizedBox(width: 8),
-                Expanded(child: Text('روڈ سائیڈ اسپیشل ریسٹورنٹ، وہاڑی', style: TextStyle(fontWeight: FontWeight.bold))),
-              ],
-            ),
-            const SizedBox(height: 8),
-            const Row(
-              children: [
-                Icon(Icons.location_pin, color: Colors.red),
-                SizedBox(width: 8),
-                Expanded(child: Text('ڈراپ: ہاؤس #14، مسجد چوک، وہاڑی')),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(8),
-              color: Colors.amber[50],
-              child: const Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text('وصول کرنی رقم:', style: TextStyle(fontWeight: FontWeight.bold)),
-                  Text('Rs. 1,280', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.green)),
-                ],
+            Card(
+              color: Colors.amber[100],
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Text(
+                  '🌐 آپ کی پوسٹ کی گئی ہر ڈیل فوراً ${state.userCity} اور تمام شہروں کے کسٹمرز کے موبائل پر لائیو نظر آئے گی۔',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
               ),
             ),
             const SizedBox(height: 16),
+            Text(
+              _editingDocId == null ? 'نئی لائیو ڈیل پوسٹ کریں:' : 'ڈیل میں تبدیلی کریں (Edit Deal):',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            InkWell(
+              onTap: _pickGalleryImage,
+              child: Container(
+                height: 150,
+                decoration: BoxDecoration(
+                  color: Colors.grey[200],
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.deepOrange),
+                ),
+                child: _selectedImageBase64 != null
+                    ? ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Image.memory(base64Decode(_selectedImageBase64!), fit: BoxFit.cover, width: double.infinity),
+                      )
+                    : const Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.add_photo_alternate, size: 42, color: Colors.deepOrange),
+                          SizedBox(height: 6),
+                          Text('گیلری سے کھانے کی اصلی تصویر منتخب کریں', style: TextStyle(fontWeight: FontWeight.bold)),
+                        ],
+                      ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _titleCtrl,
+              decoration: const InputDecoration(labelText: 'ڈیل کا نام (مثال: 2 زنگر برگر + فرائز)', border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _descCtrl,
+              decoration: const InputDecoration(labelText: 'تفصیل (مثال: فری کولڈرنک کے ساتھ)', border: OutlineInputBorder()),
+            ),
+            const SizedBox(height: 10),
             Row(
               children: [
                 Expanded(
-                  child: OutlinedButton(
-                    onPressed: () async {
-                      const url = 'https://www.google.com/maps';
-                      if (await canLaunchUrl(Uri.parse(url))) {
-                        await launchUrl(Uri.parse(url));
-                      }
-                    },
-                    child: const Text('نقشہ کھولیں (Maps)'),
+                  child: TextField(
+                    controller: _priceCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'قیمت (Rs.)', border: OutlineInputBorder()),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 10),
                 Expanded(
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(backgroundColor: Colors.green),
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('آرڈر ڈیلیوری کامیابی کے ساتھ مکمل ہوئی!')));
-                    },
-                    child: const Text('ڈیلیور ہو گیا', style: TextStyle(color: Colors.white)),
+                  child: TextField(
+                    controller: _deliveryCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'ڈیلیوری چارجز', border: OutlineInputBorder()),
                   ),
-                )
+                ),
               ],
-            )
+            ),
+            const SizedBox(height: 14),
+            SizedBox(
+              height: 50,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF5722), foregroundColor: Colors.white),
+                onPressed: _saving
+                    ? null
+                    : () async {
+                        if (_titleCtrl.text.trim().isEmpty || _priceCtrl.text.trim().isEmpty) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('ڈیل کا نام اور قیمت لکھنا ضروری ہے')),
+                          );
+                          return;
+                        }
+                        setState(() => _saving = true);
+                        await state.saveDeal(
+                          docId: _editingDocId,
+                          title: _titleCtrl.text.trim(),
+                          desc: _descCtrl.text.trim(),
+                          price: int.tryParse(_priceCtrl.text.trim()) ?? 300,
+                          delivery: int.tryParse(_deliveryCtrl.text.trim()) ?? 50,
+                          category: 'Fast Food',
+                          imageBase64: _selectedImageBase64,
+                        );
+                        _titleCtrl.clear();
+                        _descCtrl.clear();
+                        _priceCtrl.clear();
+                        setState(() {
+                          _selectedImageBase64 = null;
+                          _editingDocId = null;
+                          _saving = false;
+                        });
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('✅ ڈیل لائیو پبلش ہو گئی! اب سب صارفین کو نظر آئے گی۔')),
+                        );
+                      },
+                child: Text(
+                  _saving ? 'اپ لوڈ ہو رہا ہے...' : (_editingDocId == null ? 'لائیو پوسٹ کریں (Publish Live)' : 'تبدیلی محفوظ کریں (Update)'),
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+            const Divider(height: 36),
+            const Text('میری موجودہ لائیو پوسٹس (Edit / Delete):', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 10),
+            StreamBuilder<QuerySnapshot>>(
+              stream: FirebaseFirestore.instance
+                  .collection('deals')
+                  .where('shopId', isEqualTo: state.userId)
+                  .snapshots(),
+              builder: (context, snapshot) {
+                if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+                final docs = snapshot.data!.docs;
+                if (docs.isEmpty) {
+                  return const Text('آپ نے ابھی تک کوئی ڈیل پوسٹ نہیں کی۔');
+                }
+                return ListView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: docs.length,
+                  itemBuilder: (_, i) {
+                    final doc = docs[i];
+                    final d = doc.data();
+                    return Card(
+                      child: ListTile(
+                        title: Text(d['title'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold)),
+                        subtitle: Text('Rs. ${d['price']} | ڈیلیوری: Rs. ${d['delivery']}'),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: const Icon(Icons.edit, color: Colors.blue),
+                              onPressed: () => _startEdit(doc.id, d),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete, color: Colors.red),
+                              onPressed: () => state.deleteDeal(doc.id),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+            const SizedBox(height: 20),
+            OutlinedButton(
+              onPressed: () {
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const AppSettingsScreen()));
+              },
+              child: const Text('سیٹنگز اور لاگ آؤٹ (Settings)'),
+            ),
           ],
         ),
       ),
@@ -1341,222 +1657,43 @@ class _RiderDashboardScreenState extends State {
   }
 }
 
-class SellerDashboardScreen extends StatefulWidget {
-  const SellerDashboardScreen({super.key});
-
-  @override
-  State createState() => _SellerDashboardScreenState();
-}
-
-class _SellerDashboardScreenState extends State {
-  final _titleCtrl = TextEditingController();
-  final _descCtrl = TextEditingController();
-  final _priceCtrl = TextEditingController();
-  final _deliveryCtrl = TextEditingController();
-
-  @override
-  Widget build(BuildContext context) {
-    final state = Provider.of(context) as AppState;
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('سیلر پورٹل 👩‍🍳', style: TextStyle(fontWeight: FontWeight.bold)),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.qr_code),
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ShopQrPosterScreen())),
-          )
-        ],
-      ),
-      body: SingleChildScrollView(
-  padding: const EdgeInsets.all(24),
-  child: Column(
-  children: [
-    Card(
-            color: Colors.amber[100],
-            child: const Padding(
-              padding: EdgeInsets.all(16.0),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  Column(children: [Text('آرڈرز', style: TextStyle(fontWeight: FontWeight.bold)), Text('14')]),
-                  Column(children: [Text('سیل (Rs.)', style: TextStyle(fontWeight: FontWeight.bold)), Text('12,450')]),
-                  Column(children: [Text('فالوورز', style: TextStyle(fontWeight: FontWeight.bold)), Text('245')]),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 24),
-          const Text('نئی ڈیلی ڈیل یا کھانا پوسٹ کریں (Multi-Photo Supported):', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 16),
-          TextField(
-            controller: _titleCtrl,
-            decoration: InputDecoration(labelText: 'ڈیل کا نام (Title)', border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _descCtrl,
-            decoration: InputDecoration(labelText: 'تفصیل (Description)', border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _priceCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: InputDecoration(labelText: 'قیمت (Rs.)', border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  controller: _deliveryCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: InputDecoration(labelText: 'ڈیلیوری فیس (Rs.)', border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          OutlinedButton.icon(
-            onPressed: () {
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('3 تصویریں کامیابی سے منتخب کی گئیں۔')));
-            },
-            icon: const Icon(Icons.add_a_photo, color: Color(0xFFFF6B00)),
-            label: const Text('گیلری سے 3-5 تصویریں منتخب کریں'),
-          ),
-          const SizedBox(height: 16),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), minimumSize: const Size(double.infinity, 52)),
-            onPressed: () {
-              if (_titleCtrl.text.isEmpty || _priceCtrl.text.isEmpty) return;
-              state.addDeal({
-                'id': DateTime.now().millisecondsSinceEpoch.toString(),
-                'shop': state.userName ?? 'میرا فوڈ پوائنٹ',
-                'shopId': state.userId ?? 'seller_new',
-                'title': _titleCtrl.text,
-                'desc': _descCtrl.text,
-                'images': ['https://via.placeholder.com/400x300'],
-                'price': int.tryParse(_priceCtrl.text) ?? 300,
-                'delivery': int.tryParse(_deliveryCtrl.text) ?? 0,
-                'range': '5 KM',
-                'prepTime': '30 min',
-                'inStock': true,
-                'likes': 0,
-                'comments': [],
-              });
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('ڈیل کامیابی سے پوسٹ ہو گئی ہے!')));
-              _titleCtrl.clear();
-              _descCtrl.clear();
-              _priceCtrl.clear();
-              _deliveryCtrl.clear();
-            },
-            child: const Text('لائیو پوسٹ کریں (Add Deal)', style: TextStyle(color: Colors.white, fontSize: 16)),
-          ),
-          const Divider(height: 48),
-          const Text('میری موجودہ لائیو پوسٹس (Edit / Delete):', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 12),
-          ListView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: state.deals.length,
-            itemBuilder: (context, idx) {
-              final d = state.deals[idx];
-              if (d['shopId'] != state.userId) return const SizedBox();
-              return ListTile(
-                title: Text(d['title'].toString()),
-                subtitle: Text('Rs. ${d['price']} | ڈیلیوری: Rs. ${d['delivery']}'),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(icon: const Icon(Icons.edit, color: Colors.blue), onPressed: () {}),
-                    IconButton(icon: const Icon(Icons.delete, color: Colors.red), onPressed: () => state.deleteDeal(d['id'].toString())),
-                  ],
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 24),
-          ElevatedButton(
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AppSettingsScreen())),
-            child: const Text('سیٹنگز اور اکاؤنٹ حذف کریں (Settings)'),
-          )
-        ],
-      ),
-     ),  
-    );
-  }
-}
-
+// ==================== 12. SHOP QR POSTER ====================
 class ShopQrPosterScreen extends StatelessWidget {
   const ShopQrPosterScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final state = Provider.of(context) as AppState;
-    String shopUrl = 'apnafoodexpress://shop/${state.userId ?? "test_shop"}';
+    final state = context.watch<AppState>();
+    final String qrData = 'apnafoodexpress://shop/${state.userId}';
 
     return Scaffold(
-      appBar: AppBar(title: const Text('دکان کا QR کوڈ پوسٹر 🖨️')),
+      appBar: AppBar(title: const Text('دکان کا QR کوڈ پوسٹر')),
       body: Center(
-        child: SingleChildScrollView(
+        child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Card(
-                elevation: 4,
-                child: Padding(
-                  padding: const EdgeInsets.all(24.0),
-                  child: Column(
-                    children: [
-                      const Text(
-                        'Apna Food Express 🇵🇰',
-                        style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Color(0xFFFF6B00)),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        state.userName ?? 'میرا فوڈ پوائنٹ',
-                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(state.userCity ?? 'وہاڑی', style: const TextStyle(color: Colors.grey)),
-                      const SizedBox(height: 24),
-                      QrImageView(
-                        data: shopUrl,
-                        version: QrVersions.auto,
-                        size: 200.0,
-                      ),
-                      const SizedBox(height: 24),
-                      const Text(
-                        'اسکین کریں، فالو کریں اور ڈائریکٹ آرڈر کریں! 🛵',
-                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Colors.green),
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
+          child: Card(
+            elevation: 4,
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(state.userName, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 6),
+                  const Text('اسکین کریں اور ہماری لائیو ڈیلز دیکھیں'),
+                  const SizedBox(height: 20),
+                  QrImageView(data: qrData, version: QrVersions.auto, size: 220),
+                  const SizedBox(height: 20),
+                  ElevatedButton.icon(
+                    icon: const Icon(Icons.share),
+                    label: const Text('پوسٹر لنک شیئر کریں'),
+                    onPressed: () {
+                      Share.share('ہماری لائیو فوڈ ڈیلز دیکھنے کے لیے Apna Food Express پر سرچ کریں: ${state.userName} ($qrData)');
+                    },
                   ),
-                ),
+                ],
               ),
-              const SizedBox(height: 32),
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00), minimumSize: const Size(double.infinity, 52)),
-                icon: const Icon(Icons.download, color: Colors.white),
-                label: const Text('پوسٹر گیلری میں محفوظ کریں', style: TextStyle(color: Colors.white, fontSize: 16)),
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('📥 پوسٹر A4 سائز گیلری میں محفوظ ہو گیا ہے! دکان کے باہر پرنٹ لگا سکتے ہیں۔')),
-                  );
-                },
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(minimumSize: const Size(double.infinity, 52)),
-                icon: const Icon(Icons.share),
-                label: const Text('QR کوڈ لنک شیئر کریں'),
-                onPressed: () => Share.share('چیک کریں اور فالو کریں Apna Food Express پر ہماری دکان کو: $shopUrl'),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -1564,29 +1701,103 @@ class ShopQrPosterScreen extends StatelessWidget {
   }
 }
 
-class ScannerScreen extends StatelessWidget {
-  const ScannerScreen({super.key});
+// ==================== 13. RIDER DASHBOARD ====================
+class RiderDashboardScreen extends StatefulWidget {
+  const RiderDashboardScreen({super.key});
+
+  @override
+  State<RiderDashboardScreen> createState() => _RiderDashboardScreenState();
+}
+
+class _RiderDashboardScreenState extends State<RiderDashboardScreen> {
+  final _tidCtrl = TextEditingController();
 
   @override
   Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
     return Scaffold(
-      appBar: AppBar(title: const Text('اسکینر (QR Scan)')),
-      body: Center(
+      appBar: AppBar(
+        title: const Text('رائیڈر پورٹل (Rider Dashboard)'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.settings),
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AppSettingsScreen())),
+          ),
+        ],
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Icon(Icons.qr_code_scanner, size: 140, color: Color(0xFFFF6B00)),
-            const SizedBox(height: 24),
-            const Text(
-              'دکان کا پوسٹر اسکین کریں\nاور سیدھا ان کی روزانہ کی ڈیلز پر پہنچیں!',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 16, height: 1.4),
+            Card(
+              color: Colors.green[50],
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    Text('والٹ بیلنس: Rs. ${state.walletBalance.toStringAsFixed(0)}', style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 6),
+                    Text('کمیشن بیلنس ریچارج: JazzCash ${state.jazzCashNo}'),
+                  ],
+                ),
+              ),
             ),
-            const SizedBox(height: 32),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('واپس جائیں (Back)'),
-            )
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _tidCtrl,
+                    decoration: const InputDecoration(labelText: 'TID / TRX ID درج کریں', border: OutlineInputBorder()),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                ElevatedButton(
+                  onPressed: () async {
+                    if (_tidCtrl.text.trim().isEmpty) return;
+                    await state.submitRiderTopup(_tidCtrl.text.trim(), 500);
+                    _tidCtrl.clear();
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ 500 روپے بیلنس شامل کر دیا گیا')));
+                  },
+                  child: const Text('جمع کریں'),
+                ),
+              ],
+            ),
+            const Divider(height: 30),
+            const Text('لائیو ڈیلیوری آرڈرز:', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 10),
+            StreamBuilder<QuerySnapshot>>(
+              stream: FirebaseFirestore.instance.collection('orders').snapshots(),
+              builder: (context, snapshot) {
+                if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+                final docs = snapshot.data!.docs;
+                if (docs.isEmpty) return const Text('اس وقت کوئی نیا آرڈر موجود نہیں۔');
+                return ListView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: docs.length,
+                  itemBuilder: (_, i) {
+                    final doc = docs[i];
+                    final o = doc.data();
+                    return Card(
+                      child: ListTile(
+                        title: Text('${o['dealTitle']} - Rs. ${o['total']}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                        subtitle: Text('دکان: ${o['shopName']} → کسٹمر: ${o['customerName']} (${o['customerPhone']})'),
+                        trailing: ElevatedButton(
+                          onPressed: () async {
+                            await doc.reference.update({'status': 'Delivered'});
+                            await state.deductRiderCommission();
+                          },
+                          child: const Text('مکمل'),
+                        ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
           ],
         ),
       ),
@@ -1594,206 +1805,96 @@ class ScannerScreen extends StatelessWidget {
   }
 }
 
+// ==================== 14. SETTINGS & ADMIN PANEL (PIN: 7860) ====================
 class AppSettingsScreen extends StatelessWidget {
   const AppSettingsScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final state = Provider.of(context) as AppState;
+    final state = context.watch<AppState>();
     return Scaffold(
       appBar: AppBar(title: const Text('سیٹنگز (Settings)')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           ListTile(
-            leading: const Icon(Icons.person, color: Color(0xFFFF6B00)),
-            title: const Text('پروفائل ترمیم کریں'),
-            subtitle: Text(state.userName ?? 'بغیر نام'),
-            onTap: () {},
-          ),
-          ListTile(
-            leading: const Icon(Icons.language, color: Color(0xFFFF6B00)),
-            title: const Text('زبان (Language)'),
-            subtitle: const Text('اردو (Urdu) / English'),
-            onTap: () {},
-          ),
-          ListTile(
-            leading: const Icon(Icons.volume_up, color: Color(0xFFFF6B00)),
-            title: const Text('آرڈر الرٹ آواز اور گھنٹی'),
-            trailing: Switch(value: true, onChanged: (_) {}),
+            leading: const Icon(Icons.person),
+            title: Text(state.userName),
+            subtitle: Text('${state.userPhone} • ${state.userCity}'),
           ),
           const Divider(),
           ListTile(
-            leading: const Icon(Icons.support, color: Color(0xFFFF6B00)),
-            title: const Text('مدد اور گائیڈ (Help Desk)'),
+            leading: const Icon(Icons.help_outline),
+            title: const Text('Help Desk / Guide & Admin'),
             onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const UserGuideScreen())),
           ),
           ListTile(
-            leading: const Icon(Icons.security, color: Color(0xFFFF6B00)),
-            title: const Text('رازداری کی پالیسی (Privacy Policy)'),
+            leading: const Icon(Icons.logout, color: Colors.red),
+            title: const Text('لاگ آؤٹ کریں (Switch Role / Logout)', style: TextStyle(color: Colors.red)),
             onTap: () async {
-              const url = 'https://github.com';
-              if (await canLaunchUrl(Uri.parse(url))) {
-                await launchUrl(Uri.parse(url));
-              }
+              await state.logout();
+              if (context.mounted) Navigator.popUntil(context, (r) => r.isFirst);
             },
           ),
-          ListTile(
-            leading: const Icon(Icons.delete_forever, color: Colors.red),
-            title: const Text('اپنا اکاؤنٹ مستقل حذف کریں', style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold)),
-            subtitle: const Text('آپ کا تمام ڈیٹا، آرڈرز اور والٹ ختم ہو جائے گا'),
-            onTap: () {
-              showDialog(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  title: const Text('کیا آپ یقین رکھتے ہیں؟ ⚠️', textAlign: TextAlign.right),
-                  content: const Text(
-                    'اکاؤنٹ ڈیلیٹ کرنے کے بعد آپ کا محفوظ کردہ والٹ، فالوورز، اور تمام ریکارڈز مستقل اور ہمیشہ کے لیے ختم ہو جائیں گے۔ کیا آپ آگے بڑھنا چاہتے ہیں؟',
-                    textAlign: TextAlign.right,
-                    style: TextStyle(height: 1.4),
-                  ),
-                  actions: [
-                    TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('کینسل')),
-                    TextButton(
-                      onPressed: () {
-                        state.logout();
-                        Navigator.pushAndRemoveUntil(
-                          context,
-                          MaterialPageRoute(builder: (_) => const LoginScreen()),
-                          (route) => false,
-                        );
-                      },
-                      child: const Text('جی ہاں، ڈیلیٹ کریں', style: TextStyle(color: Colors.red)),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-          const Divider(),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 24.0),
-            child: OutlinedButton(
-              style: OutlinedButton.styleFrom(foregroundColor: Colors.grey[700]),
-              onPressed: () {
-                state.logout();
-                Navigator.pushAndRemoveUntil(
-                  context,
-                  MaterialPageRoute(builder: (_) => const LoginScreen()),
-                  (route) => false,
-                );
-              },
-              child: const Text('لاگ آؤٹ کریں (Logout)'),
-            ),
-          )
         ],
       ),
     );
   }
 }
 
-class UserGuideScreen extends StatefulWidget {
+class UserGuideScreen extends StatelessWidget {
   const UserGuideScreen({super.key});
 
-  @override
-  State createState() => _UserGuideScreenState();
-}
-
-class _UserGuideScreenState extends State {
-  final _pinCtrl = TextEditingController();
-
-  void _checkAdminPin() {
-    if (_pinCtrl.text == '7860') {
-      Navigator.pop(context);
-      Navigator.push(context, MaterialPageRoute(builder: (_) => const AdminAutoPilotPanel()));
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('غلط پن کوڈ!')));
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return DefaultTabController(
-      length: 3,
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('ایپ چلانے کا طریقہ (Guide)'),
-          bottom: const TabBar(
-            tabs: [
-              Tab(text: 'کسٹمر گائیڈ'),
-              Tab(text: 'سیلر گائیڈ'),
-              Tab(text: 'رائیڈر گائیڈ'),
-            ],
+  void _openAdminPrompt(BuildContext context) {
+    final pinCtrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Admin Access'),
+        content: TextField(
+          controller: pinCtrl,
+          obscureText: true,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(labelText: 'Enter Admin PIN'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () {
+              if (pinCtrl.text.trim() == '7860') {
+                Navigator.pop(context);
+                Navigator.push(context, MaterialPageRoute(builder: (_) => const AdminAutoPilotPanel()));
+              }
+            },
+            child: const Text('Unlock'),
           ),
-        ),
-        body: TabBarView(
-          children: [
-            _buildGuideTab([
-              '1. ایپ پر لاگ ان کریں اور اپنے شہر کا انتخاب کریں۔',
-              '2. اپنی من پسند ڈیلز تلاش کریں اور آرڈر کرنے سے پہلے سودے بازی (Negotiation) کے لیے "Chat Before Order" کا استعمال کریں۔',
-              '3. آپ ٹیبل بکنگ یا برتھ ڈے ہال کے لیے بھی ایڈوانس ادائیگی کر سکتے ہیں۔',
-              '4. آرڈر پورا ہونے پر اسٹار ریٹنگ اور تبصرہ ضرور کریں۔',
-            ]),
-            _buildGuideTab([
-              '1. دکاندار "Add Deal / Status" سے روزانہ کی VIP تصویروں والی ڈیلز اور ریٹ کارڈ پوسٹ کر سکتے ہیں۔',
-              '2. آرڈر یا پارٹی ایونٹ کی درخواست آنے پر فوری منظوری دیں۔',
-              '3. دکان کا خوبصورت پرنٹ ایبل QR کوڈ ڈاؤن لوڈ کر کے باہر لگائیں تاکہ لوگ سیدھا آپ کی شاپ پر آ سکیں۔',
-              '4. والٹ بیلنس جیز کیش اور ایزی پیسہ کے ذریعے ٹرانزیکشن آئی ڈی (TID) کے ذریعے چالو رکھیں۔',
-            ]),
-            _buildGuideTab([
-              '1. والٹ بیلنس پورا رکھیں تاکہ ڈیلیوری کے فکس 15 روپے منافع والے جابز موصول ہو سکیں۔',
-              '2. آرڈر کا سگنل ملتے ہی پک اپ دکان اور گاہک کی لوکیشن کا نقشہ دیکھیں۔',
-              '3. گاہک کے انکار یا بار بار غلط نمبر دینے پر دکاندار اور ایڈمن کو رپورٹ کریں۔',
-              '4. ڈیلیوری مکمل ہوتے ہی "Mark Delivered" بٹن دبا کر رسید مکمل کریں۔',
-            ]),
-          ],
-        ),
-        bottomNavigationBar: InkWell(
-          onTap: () {
-            showDialog(
-              context: context,
-              builder: (ctx) => AlertDialog(
-                title: const Text('ایڈمن لاگ ان (PIN 7860)', textAlign: TextAlign.center),
-                content: TextField(
-                  controller: _pinCtrl,
-                  keyboardType: TextInputType.number,
-                  obscureText: true,
-                  decoration: const InputDecoration(labelText: 'سیکرٹ PIN درج کریں'),
-                ),
-                actions: [
-                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('کینسل')),
-                  TextButton(onPressed: _checkAdminPin, child: const Text('لاگ ان')),
-                ],
-              ),
-            );
-          },
-          child: Container(
-            color: Colors.grey[100],
-            padding: const EdgeInsets.all(16),
-            child: const Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  'Developed with ❤️ by Muhammad Irshad & Irshad Editor (MB Digital Shop, Chak No 10/WB, Vehari)',
-                  style: TextStyle(fontSize: 10, color: Colors.grey),
-                  textAlign: TextAlign.center,
-                ),
-                Text('Admin Panel (7860) Access', style: TextStyle(fontSize: 12, color: Colors.blue, fontWeight: FontWeight.bold)),
-              ],
-            ),
-          ),
-        ),
+        ],
       ),
     );
   }
 
-  Widget _buildGuideTab(List steps) {
-    return ListView(
-      padding: const EdgeInsets.all(24),
-      children: steps.map((s) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8.0),
-        child: Text(s.toString(), style: const TextStyle(fontSize: 16, height: 1.4)),
-      )).toList(),
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('رہنمائی (User Guide)')),
+      body: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('• کسٹمرز لائیو فوڈ ڈیلز دیکھ سکتے ہیں، چیٹ کر سکتے ہیں اور آرڈر لگا سکتے ہیں۔\n• فوڈ پوائنٹس اپنی ڈیلز اور تصاویر پوسٹ کر کے پورے شہر کو دکھا سکتے ہیں۔\n• QR اسکینر سے دکان کا مینو فوری کھلتا ہے۔'),
+            const Spacer(),
+            GestureDetector(
+              onTap: () => _openAdminPrompt(context),
+              child: Container(
+                padding: const EdgeInsets.all(14),
+                color: Colors.grey[200],
+                child: const Text('Apna Food Express v1.0 • Powered by Irshad Editor', textAlign: TextAlign.center),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -1802,167 +1903,54 @@ class AdminAutoPilotPanel extends StatefulWidget {
   const AdminAutoPilotPanel({super.key});
 
   @override
-  State createState() => _AdminAutoPilotPanelState();
+  State<AdminAutoPilotPanel> createState() => _AdminAutoPilotPanelState();
 }
 
-class _AdminAutoPilotPanelState extends State {
-  final _bannerCtrl = TextEditingController();
-  final _jazzCashCtrl = TextEditingController();
-  final _easyPaisaCtrl = TextEditingController();
-  final _bankAccountCtrl = TextEditingController();
+class _AdminAutoPilotPanelState extends State<AdminAutoPilotPanel> {
+  late TextEditingController _bannerCtrl;
+  late TextEditingController _jcCtrl;
+  late TextEditingController _epCtrl;
+  late TextEditingController _bankCtrl;
 
   @override
   void initState() {
     super.initState();
-    final state = Provider.of(context, listen: false) as AppState;
-    _bannerCtrl.text = state.broadcastBanner;
-    _jazzCashCtrl.text = state.jazzCashNo;
-    _easyPaisaCtrl.text = state.easyPaisaNo;
-    _bankAccountCtrl.text = state.bankAccount;
+    final s = context.read<AppState>();
+    _bannerCtrl = TextEditingController(text: s.bannerText);
+    _jcCtrl = TextEditingController(text: s.jazzCashNo);
+    _epCtrl = TextEditingController(text: s.easyPaisaNo);
+    _bankCtrl = TextEditingController(text: s.bankDetails);
   }
 
   @override
   Widget build(BuildContext context) {
-    final state = Provider.of(context) as AppState;
+    final state = context.watch<AppState>();
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: const Color(0xFFFF6B00),
-        title: const Text('ایڈمن آٹو پائلٹ 🔐', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(24),
-        children: [
-          const Text('پیمنٹ اکاؤنٹ تبدیل کریں (Change Numbers):', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _jazzCashCtrl,
-            decoration: const InputDecoration(labelText: 'JazzCash Number', border: OutlineInputBorder()),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _easyPaisaCtrl,
-            decoration: const InputDecoration(labelText: 'EasyPaisa Number', border: OutlineInputBorder()),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _bankAccountCtrl,
-            maxLines: 2,
-            decoration: const InputDecoration(labelText: 'Bank Account & IBAN Details', border: OutlineInputBorder()),
-          ),
-          const SizedBox(height: 16),
-          const Text('ایڈمن اعلانیہ بینر (Broadcast Alert):', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _bannerCtrl,
-            maxLines: 2,
-            decoration: const InputDecoration(border: OutlineInputBorder()),
-          ),
-          const SizedBox(height: 16),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFFF6B00)),
-            onPressed: () {
-              setState(() {
-                state.jazzCashNo = _jazzCashCtrl.text;
-                state.easyPaisaNo = _easyPaisaCtrl.text;
-                state.bankAccount = _bankAccountCtrl.text;
-                state.broadcastBanner = _bannerCtrl.text;
-              });
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تبدیلیاں پورے پاکستان کی ایپ میں لائیو کر دی گئی ہیں! ✅')));
-            },
-            child: const Text('محفوظ کریں (Save All Live Changes)', style: TextStyle(color: Colors.white)),
-          ),
-          const Divider(height: 48),
-          const Text('التوا میں موجود ٹرانزیکشنز (Pending Wallet TIDs):', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 12),
-          Card(
-            child: ListTile(
-              title: const Text('Rider ID: 4092-2 • TID: 80492810'),
-              subtitle: const Text('بھیجی گئی رقم: Rs. 1,000 via JazzCash'),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(icon: const Icon(Icons.cancel, color: Colors.red), onPressed: () {}),
-                  IconButton(
-                    icon: const Icon(Icons.check_circle, color: Colors.green),
-                    onPressed: () {
-                      state.walletBalance += 1000;
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('منظور شدہ! رائیڈر کو Rs. 1,000 بھیج دیے گئے ہیں۔')));
-                    },
-                  )
-                ],
-              ),
-            ),
-          )
-        ],
-      ),
-    );
-  }
-}
-
-class OrderTrackerScreen extends StatelessWidget {
-  const OrderTrackerScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('آرڈر ٹریکر (Live Progress)')),
-      body: Padding(
-        padding: const EdgeInsets.all(24.0),
+      appBar: AppBar(title: const Text('Admin Auto-Pilot (Live Sync)')),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Card(
-              color: Colors.green,
-              child: Padding(
-                padding: EdgeInsets.all(16.0),
-                child: Text('آرڈر موصول ہو چکا ہے اور رائیڈر روانہ ہے 🛵', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-              ),
-            ),
-            const SizedBox(height: 24),
-            _buildTimelineTile('آرڈر لگ گیا', '10:00 AM', isCompleted: true),
-            _buildTimelineTile('کچن میں تیاری جاری ہے', '10:15 AM', isCompleted: true),
-            _buildTimelineTile('رائیڈر لے کر نکل پڑا ہے', '10:30 AM', isCompleted: false),
-            _buildTimelineTile('ڈلیوری مکمل', 'تخمینہ 10:45 AM', isCompleted: false),
-            const Spacer(),
-            Card(
-              color: Colors.red[50],
-              child: const Padding(
-                padding: EdgeInsets.all(16.0),
-                child: Row(
-                  children: [
-                    Icon(Icons.gavel, color: Colors.red),
-                    SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        'جعلی آرڈر یا انکار کی صورت میں آپ کو سٹرائیک مل سکتی ہے۔ 5 سٹرائیکس پر اکاؤنٹ مستقل بلاک کر دیا جائے گا!',
-                        style: TextStyle(color: Colors.red, fontWeight: FontWeight.bold, fontSize: 11),
-                      ),
-                    )
-                  ],
-                ),
-              ),
+            TextField(controller: _bannerCtrl, decoration: const InputDecoration(labelText: 'Live Home Banner', border: OutlineInputBorder())),
+            const SizedBox(height: 12),
+            TextField(controller: _jcCtrl, decoration: const InputDecoration(labelText: 'JazzCash Number', border: OutlineInputBorder())),
+            const SizedBox(height: 12),
+            TextField(controller: _epCtrl, decoration: const InputDecoration(labelText: 'EasyPaisa Number', border: OutlineInputBorder())),
+            const SizedBox(height: 12),
+            TextField(controller: _bankCtrl, decoration: const InputDecoration(labelText: 'Bank Details', border: OutlineInputBorder())),
+            const SizedBox(height: 20),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.deepOrange, foregroundColor: Colors.white, padding: const EdgeInsets.all(16)),
+              onPressed: () async {
+                await state.updateAdminConfig(_bannerCtrl.text, _jcCtrl.text, _epCtrl.text, _bankCtrl.text);
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('✅ تمام تبدیلیوں کو لائیو اپ ڈیٹ کر دیا گیا!')));
+              },
+              child: const Text('Save & Push Live to All Users'),
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _buildTimelineTile(String label, String time, {required bool isCompleted}) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8.0),
-      child: Row(
-        children: [
-          Icon(isCompleted ? Icons.check_circle : Icons.radio_button_unchecked, color: isCompleted ? Colors.green : Colors.grey),
-          const SizedBox(width: 12),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(label, style: TextStyle(fontWeight: isCompleted ? FontWeight.bold : FontWeight.normal)),
-              Text(time, style: const TextStyle(fontSize: 12, color: Colors.grey)),
-            ],
-          ),
-        ],
       ),
     );
   }
